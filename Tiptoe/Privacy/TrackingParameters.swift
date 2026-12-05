@@ -1,0 +1,49 @@
+import Foundation
+
+/// 주소에서 추적용 쿼리 파라미터를 지운다.
+enum TrackingParameters {
+    /// 어느 사이트에서든 지우는 이름.
+    private static let global: Set<String> = [
+        "fbclid", "gclid", "gclsrc", "dclid", "gbraid", "wbraid", "msclkid", "yclid", "twclid", "ttclid",
+        "li_fat_id", "mc_cid", "mc_eid", "_hsenc", "_hsmi", "__hssc", "__hstc", "__hsfp", "hsctatracking",
+        "mkt_tok", "igshid", "wickedid", "vero_conv", "vero_id", "_openstat", "rb_clickid", "s_cid",
+        "ncid", "srsltid", "_ga", "_gl", "epik", "sc_cid", "ef_id", "cvid", "oicd",
+    ]
+
+    /// 이 접두어로 시작하는 이름은 모두 지운다.
+    private static let prefixes = ["utm_", "oly_", "pk_", "mtm_", "piwik_", "matomo_", "hsa_"]
+
+    /// 특정 사이트에서만 추적에 쓰이는 이름 (호스트 끝부분 → 이름들).
+    private static let perSite: [String: Set<String>] = [
+        "youtube.com": ["si", "feature", "pp"],
+        "youtu.be": ["si", "feature"],
+        "spotify.com": ["si", "context"],
+        "instagram.com": ["igsh", "igshid", "img_index"],
+        "threads.net": ["igshid", "xmt"],
+        "x.com": ["s", "t", "ref_src", "ref_url"],
+        "twitter.com": ["s", "t", "ref_src", "ref_url"],
+        "facebook.com": ["mibextid", "rdid", "share_url"],
+        "tiktok.com": ["_r", "_t", "is_from_webapp", "sender_device", "is_copy_url"],
+        "linkedin.com": ["trk", "trackingId", "lipi", "refId"],
+        "amazon.com": ["pd_rd_r", "pd_rd_w", "pd_rd_wg", "pf_rd_p", "pf_rd_r", "pd_rd_i", "content-id", "psc", "ref_"],
+        "coupang.com": ["traceid", "traceId", "itemsCount", "searchId", "sourceType", "clickEventId"],
+    ]
+
+    /// 지울 게 있으면 정리한 주소, 없으면 nil.
+    static func clean(_ url: URL) -> URL? {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let items = components.queryItems, !items.isEmpty else { return nil }
+        let host = (url.host() ?? "").lowercased()
+        let siteNames = perSite.first { host == $0.key || host.hasSuffix("." + $0.key) }?.value ?? []
+
+        let kept = items.filter { item in
+            let name = item.name
+            let lower = name.lowercased()
+            if global.contains(lower) || siteNames.contains(name) || siteNames.contains(lower) { return false }
+            return !prefixes.contains { lower.hasPrefix($0) }
+        }
+        guard kept.count != items.count else { return nil }
+        components.queryItems = kept.isEmpty ? nil : kept
+        return components.url
+    }
+}

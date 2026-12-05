@@ -1,0 +1,20 @@
+{
+  "ads": {
+    "version": "202611241138+202611241133+20260922",
+    "rules": 62341,
+    "skipped": 1188,
+    "hash": "55ad112a228d17d6"
+  },
+  "privacy": {
+    "version": "202611241144",
+    "rules": 56743,
+    "skipped": 83,
+    "hash": "a696d740ad4bb7b7"
+  },
+  "cookies": {
+    "version": "",
+    "rules": 9473,
+    "skipped": 91,
+    "hash": "462bba85522444c5"
+  }
+}
