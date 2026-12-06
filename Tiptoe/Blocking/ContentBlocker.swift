@@ -222,10 +222,13 @@ final class ContentBlocker {
         let state = state(for: controller)
         state.host = host
         state.isPrivate = isPrivate
-        guard isReady || force || !lists.isEmpty || userList != nil else { return }
         let site = SiteSettings.shared
+        // 유튜브 영상 광고는 규칙 목록이 아니라 스크립트로 막는다(YouTubeAds). 광고 목록과 같은 조건, 목록 준비와 상관없이.
+        let protectionOn = host.map { site.isProtectionOn($0, isPrivate: isPrivate) } ?? true
+        YouTubeAds.sync(controller, enabled: protectionOn && Kind.ads.isEnabled)
+        guard isReady || force || !lists.isEmpty || userList != nil else { return }
         var kinds: [Kind] = []
-        if host.map({ site.isProtectionOn($0, isPrivate: isPrivate) }) ?? true {
+        if protectionOn {
             if Kind.ads.isEnabled { kinds.append(.ads) }
             if Kind.privacy.isEnabled { kinds.append(.privacy) }
         }

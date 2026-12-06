@@ -722,6 +722,18 @@ extension BrowserTab: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         #if DEBUG
         if let navStart { NSLog("[NavTiming] %@ finish %@", webView.url?.host() ?? "-", String(describing: ContinuousClock.now - navStart)) }
+        // 유튜브 광고 항목이 지워졌는지 확인(YouTubeAds): 원본 HTML에 광고 정보가 있었는지와 플레이어가 받은 값 비교.
+        if ProcessInfo.processInfo.arguments.contains("-ytCheck"), webView.url?.host()?.hasSuffix("youtube.com") == true {
+            Task {
+                let result = try? await webView.callAsyncJavaScript("""
+                    const html = await (await fetch(location.href)).text();
+                    const r = window.ytInitialPlayerResponse;
+                    return JSON.stringify({ htmlHasAds: html.includes('"adPlacements"'), hasPlayer: !!r,
+                      playerHasAds: !!r && ('adPlacements' in r || 'playerAds' in r || 'adSlots' in r) });
+                    """, contentWorld: .page)
+                NSLog("[YouTubeAds] %@ %@", webView.url?.absoluteString ?? "-", String(describing: result ?? "nil"))
+            }
+        }
         #endif
         syncState()
         markStateChanged()
