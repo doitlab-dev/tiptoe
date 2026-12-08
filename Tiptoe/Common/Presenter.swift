@@ -32,6 +32,11 @@ enum Presenter {
         return true
     }
 
+    /// 공유 시트 (링크 길게 누르기 > 공유 등).
+    static func share(_ items: [Any]) {
+        _ = present(UIActivityViewController(activityItems: items, applicationActivities: nil))
+    }
+
     /// 웹페이지 대화상자의 제목: 어느 사이트가 띄웠는지 보여 준다 (다른 사이트를 사칭하지 못하게).
     static func siteTitle(_ host: String?) -> String {
         guard let host, !host.isEmpty else { return "이 페이지의 메시지" }

@@ -5,6 +5,8 @@ struct ContentBlockingSettingsView: View {
     @AppStorage(SettingsKey.blockAds) private var blockAds = true
     @AppStorage(SettingsKey.blockTrackers) private var blockTrackers = true
     @AppStorage(SettingsKey.hideCookieBanners) private var hideCookieBanners = true
+    @AppStorage(SettingsKey.autoUpdateRules) private var autoUpdate = true
+    @State private var isChecking = false
     private let blocker = ContentBlocker.shared
 
     var body: some View {
@@ -30,6 +32,27 @@ struct ContentBlockingSettingsView: View {
             }
 
             Section {
+                Toggle("차단 목록 자동 갱신", isOn: $autoUpdate)
+                if autoUpdate {
+                    Button {
+                        isChecking = true
+                        Task {
+                            await blocker.checkForUpdates(force: true)
+                            isChecking = false
+                        }
+                    } label: {
+                        HStack {
+                            Text("지금 확인")
+                            if isChecking { Spacer(); ProgressView() }
+                        }
+                    }
+                    .disabled(isChecking)
+                }
+            } footer: {
+                Text("하루에 한 번까지 두잇랩 홈페이지(doitlab.dev)에서 새 차단 목록 파일을 받아요. 파일만 받고 아무것도 보내지 않아요. 끄면 앱에 들어 있는 목록만 써요(앱 업데이트 때 갱신).")
+            }
+
+            Section {
                 Text("EasyList, EasyPrivacy, KoreanList: The EasyList authors (https://easylist.to/), CC BY-SA 3.0. Tiptoe용 형식으로 변환했어요.")
                 Text("EasyList Cookie List: The EasyList authors (https://easylist.to/), CC BY 3.0.")
                 Text("YousList: yous (https://github.com/yous/YousList), CC BY 4.0. Tiptoe용 형식으로 변환했어요.")
@@ -43,6 +66,10 @@ struct ContentBlockingSettingsView: View {
         .onChange(of: blockAds) { blocker.reapplyAll() }
         .onChange(of: blockTrackers) { blocker.reapplyAll() }
         .onChange(of: hideCookieBanners) { blocker.reapplyAll() }
+        .onChange(of: autoUpdate) { _, on in
+            if !on { RuleUpdater.removeDownloaded() }
+            Task { if on { await blocker.checkForUpdates(force: true) } else { await blocker.applyCurrentSources() } }
+        }
     }
 
     private func listRow(_ title: String, key: String) -> some View {

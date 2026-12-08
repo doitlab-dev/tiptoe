@@ -109,17 +109,9 @@ final class ContentBlocker {
 
         // 2) 목록 세 개를 동시에 불러온다/컴파일한다. 하나 준비될 때마다 바로 모든 탭에 붙인다.
         // 캐시 이름은 목록 버전 + 파일 크기로 정한다. 앱 빌드 번호를 넣으면 업데이트마다 17MB를 다시 컴파일해 20~30초 걸린다.
-        var wanted: Set<String> = []
-        var jobs: [(Kind, String, URL?)] = []
-        for kind in Kind.allCases {
-            let url = Bundle.main.url(forResource: kind.rawValue, withExtension: "json")
-            let size = url.flatMap { try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize } ?? 0
-            // 내용 해시가 있으면 그걸로, 없으면 버전+크기로.
-            let identifier = meta[kind.rawValue]?.hash.map { "tiptoe.\(kind.rawValue).\($0)" }
-                ?? "tiptoe.\(kind.rawValue).\(meta[kind.rawValue]?.version ?? "0").\(size)"
-            wanted.insert(identifier)
-            jobs.append((kind, identifier, url))
-        }
+        let jobs = Self.jobs(bundled: meta)
+        let wanted = Set(jobs.map(\.1))
+        for (kind, _, _) in jobs { if let used = usedInfo[kind] { info[kind.rawValue] = used } }
         // 1) 캐시에 있는 목록은 바로 붙이고, 없는 것만 컴파일한다. WebKit은 컴파일을 하나씩 처리하므로
         // 동시에 맡기면 광고 목록이 맨 뒤로 밀릴 수 있다: 광고 → 추적기 → 쿠키 배너 순서로 하나씩.
         var missing: [(Kind, String, URL?)] = []
@@ -151,8 +143,9 @@ final class ContentBlocker {
             }
         }
 
+        let hostsURL = RuleUpdater.downloadedBlockedHosts() ?? Bundle.main.url(forResource: "blocked-hosts", withExtension: "txt")
         blockedHosts = await Task.detached(priority: .utility) {
-            guard let url = Bundle.main.url(forResource: "blocked-hosts", withExtension: "txt"),
+            guard let url = hostsURL,
                   let text = try? String(contentsOf: url, encoding: .utf8) else { return Set<String>() }
             return Set(text.split(separator: "\n").map(String.init))
         }.value
@@ -162,6 +155,62 @@ final class ContentBlocker {
         NSLog("[ContentBlocker] ready: %@ hosts: %d failure: %@", lists.keys.map(\.rawValue).sorted().joined(separator: ","), blockedHosts.count, failure ?? "none")
         #endif
         applyToAll()
+    }
+
+    /// 목록마다 쓸 파일과 캐시 이름. 원격으로 받은 목록이 앱에 든 것보다 새로우면 그걸 쓴다(`RuleUpdater`).
+    /// 캐시 이름은 내용 해시로 정한다(앱 빌드 번호를 넣으면 업데이트마다 17MB를 다시 컴파일해 20~30초 걸린다).
+    @ObservationIgnored private var usedInfo: [Kind: ListInfo] = [:]
+
+    private static func jobs(bundled meta: [String: ListInfo]) -> [(Kind, String, URL?)] {
+        Kind.allCases.map { kind in
+            if let downloaded = RuleUpdater.downloadedList(kind.rawValue, newerThan: meta[kind.rawValue]) {
+                shared.usedInfo[kind] = ListInfo(version: downloaded.info.version, rules: downloaded.info.rules, hash: downloaded.info.hash)
+                return (kind, "tiptoe.\(kind.rawValue).\(downloaded.info.hash)", downloaded.url)
+            }
+            shared.usedInfo[kind] = meta[kind.rawValue]
+            let url = Bundle.main.url(forResource: kind.rawValue, withExtension: "json")
+            let size = url.flatMap { try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize } ?? 0
+            let identifier = meta[kind.rawValue]?.hash.map { "tiptoe.\(kind.rawValue).\($0)" }
+                ?? "tiptoe.\(kind.rawValue).\(meta[kind.rawValue]?.version ?? "0").\(size)"
+            return (kind, identifier, url)
+        }
+    }
+
+    /// 원격 갱신을 확인하고, 바뀐 목록이 있으면 컴파일해 열린 탭에 붙인다(다음 페이지 이동부터).
+    func checkForUpdates(force: Bool = false) async {
+        await prepare()  // 앱을 막 켰을 때: 앱에 든 목록 준비가 끝난 뒤에 확인한다.
+        guard await RuleUpdater.checkIfNeeded(force: force) else { return }
+        await applyCurrentSources()
+    }
+
+    /// 설정을 바꿨을 때 등: 지금 쓸 목록(받은 것/앱 것)으로 다시 맞춘다.
+    func applyCurrentSources() async {
+        guard let metaURL = Bundle.main.url(forResource: "metadata", withExtension: "json"),
+              let metaData = try? Data(contentsOf: metaURL),
+              let meta = try? JSONDecoder().decode([String: ListInfo].self, from: metaData),
+              let store = WKContentRuleListStore.default() else { return }
+        let jobs = Self.jobs(bundled: meta)
+        for (kind, identifier, url) in jobs {
+            if let used = usedInfo[kind] { info[kind.rawValue] = used }
+            guard lists[kind]?.identifier != identifier else { continue }
+            if let cached = try? await store.contentRuleList(forIdentifier: identifier) {
+                attach(cached, kind: kind)
+            } else {
+                await loadList(kind, identifier: identifier, url: url, store: store)
+            }
+        }
+        let hostsURL = RuleUpdater.downloadedBlockedHosts() ?? Bundle.main.url(forResource: "blocked-hosts", withExtension: "txt")
+        blockedHosts = await Task.detached(priority: .utility) {
+            guard let url = hostsURL, let text = try? String(contentsOf: url, encoding: .utf8) else { return Set<String>() }
+            return Set(text.split(separator: "\n").map(String.init))
+        }.value
+        applyToAll()
+        let wanted = Set(jobs.map(\.1))
+        if let identifiers = await store.availableIdentifiers() {
+            for old in identifiers where old.hasPrefix("tiptoe.") && !wanted.contains(old) {
+                try? await store.removeContentRuleList(forIdentifier: old)
+            }
+        }
     }
 
     /// 목록 하나를 캐시에서 꺼내거나 컴파일하고, 준비되면 바로 모든 탭에 붙인다.
@@ -237,6 +286,9 @@ final class ContentBlocker {
         }
 
         let key = kinds.filter { lists[$0] != nil }.map(\.rawValue).joined(separator: ",") + "|user\(userListVersion)"
+        #if DEBUG
+        NSLog("[ContentBlocker] apply host=%@ key=%@ prev=%@", host ?? "nil", key, state.key ?? "nil")
+        #endif
         guard state.key != key else { return }
         state.key = key
         controller.removeAllContentRuleLists()

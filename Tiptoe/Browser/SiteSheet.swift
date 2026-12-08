@@ -18,6 +18,42 @@ struct SiteSheet: View {
         return "광고·추적기 차단이 켜져 있어요 · 막은 수는 근사치예요"
     }
 
+    @State private var showsAllDomains = false
+
+    /// 막은 도메인 목록 (많이 막은 순). 처음엔 5곳만.
+    private var blockedDomainsCard: some View {
+        let sorted = tab.blockedDomains.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
+        let shown = showsAllDomains ? sorted : Array(sorted.prefix(5))
+        return VStack(alignment: .leading, spacing: 0) {
+            Text("막은 곳")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                .padding(.bottom, 6)
+            ForEach(shown, id: \.key) { domain, count in
+                HStack {
+                    Text(domain).font(.subheadline).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Text("\(count)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 16)
+                .frame(minHeight: 36)
+            }
+            if sorted.count > 5 {
+                Button(showsAllDomains ? "접기" : "\(sorted.count - 5)곳 더 보기") {
+                    withAnimation(.snappy) { showsAllDomains.toggle() }
+                }
+                .font(.subheadline)
+                .padding(.horizontal, 16)
+                .frame(minHeight: 40)
+            }
+        }
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
@@ -39,6 +75,8 @@ struct SiteSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
 
+                if !tab.blockedDomains.isEmpty { blockedDomainsCard }
+
                 VStack(spacing: 0) {
                     toggleRow("이 사이트에서 보호", "끄면 광고·추적기를 막지 않아요",
                               isOn: Binding(get: { settings.isProtectionOn(host, isPrivate: tab.isPrivate) },
@@ -51,6 +89,12 @@ struct SiteSheet: View {
                     toggleRow("쿠키 동의 배너 숨기기", "동의 팝업을 자동으로 가려요",
                               isOn: Binding(get: { settings.isCookieBannerHidingOn(host, isPrivate: tab.isPrivate) },
                                             set: { settings.setCookieBannerHiding($0, for: host, isPrivate: tab.isPrivate); tab.reapplyContentRules() }))
+                    if !tab.isPrivate {
+                        Divider().padding(.leading, 16)
+                        toggleRow("흔적 지우기에서 지키기", "켜면 흔적을 지워도 이 사이트 로그인은 남아요",
+                                  isOn: Binding(get: { settings.isKeptOnErase(host) },
+                                                set: { settings.setKeptOnErase($0, for: host) }))
+                    }
                 }
                 .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
 

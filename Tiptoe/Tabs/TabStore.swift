@@ -113,7 +113,7 @@ final class TabStore {
     }
 
     /// 화면에 시크릿 내용이 보이는 중(시크릿 탭, 또는 탭 화면의 시크릿 목록). 앱을 내릴 때 가림막을 씌운다.
-    @ObservationIgnored var isShowingPrivateContent = false
+    var isShowingPrivateContent = false
 
     var selectedTab: BrowserTab? {
         tabs.first { $0.id == selectedID }
@@ -192,6 +192,18 @@ final class TabStore {
         }
     }
 
+    /// 흔적 지우기: 일반·시크릿 탭을 모두 닫고(실행 취소 없음) 빈 새 탭 하나만 남긴다. 그룹은 남긴다.
+    func closeAllForErase() {
+        clearUndo()
+        for tab in tabs { tab.shutDown() }
+        let hadPrivate = tabs.contains(where: \.isPrivate)
+        tabs.removeAll()
+        if hadPrivate { BrowserTab.endPrivateSession() }
+        // 빈 새 탭만 둔다(홈페이지를 바로 불러오면 지우는 도중에 쿠키·기록이 다시 생긴다).
+        insert(BrowserTab(), after: nil, select: true)
+        saveNow(full: true)
+    }
+
     func move(_ tab: BrowserTab, to groupID: UUID?) {
         tab.groupID = groupID
         scheduleSave()
@@ -247,6 +259,18 @@ final class TabStore {
                 self.select(child)
             }
             return child.webView
+        }
+        tab.onOpenLinkInBackground = { [weak self, weak tab] url, inPrivate in
+            guard let self, let tab else { return }
+            // 일반 탭은 같은 그룹, 바로 뒤에. 시크릿으로 열면 시크릿 목록 끝에.
+            let toPrivate = inPrivate || tab.isPrivate
+            let child = BrowserTab(isPrivate: toPrivate, groupID: toPrivate == tab.isPrivate ? tab.groupID : nil)
+            self.insert(child, after: toPrivate == tab.isPrivate ? tab : nil, select: false)
+            child.load(url)
+            self.offerNotice(inPrivate && !tab.isPrivate ? "시크릿 탭에서 열었어요" : "새 탭에서 열었어요", actionTitle: "보기") { [weak self, weak child] in
+                guard let self, let child else { return }
+                self.select(child)
+            }
         }
         tab.onRequestClose = { [weak self] closing in
             // 터치·스크립트 처리 도중에 웹뷰를 떼지 않게 잠깐 뒤에 닫는다.

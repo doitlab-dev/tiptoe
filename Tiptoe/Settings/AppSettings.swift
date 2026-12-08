@@ -12,6 +12,14 @@ enum SettingsKey {
     static let blockTrackers = "settings.blockTrackers"
     static let hideCookieBanners = "settings.hideCookieBanners"
     static let stripTrackingParameters = "settings.stripTrackingParameters"
+    static let appLock = "settings.appLock"
+    static let iCloudSync = "settings.iCloudSync"
+    static let storesSplit = "data.storesSplit"
+    static let autoUpdateRules = "settings.autoUpdateRules"
+    static let rulesLastChecked = "rules.lastChecked"
+    static let rulesLastAttempt = "rules.lastAttempt"
+    static let customSearchName = "settings.customSearchName"
+    static let customSearchTemplate = "settings.customSearchTemplate"
     static let httpsOnly = "settings.httpsOnly"
     static let safeBrowsing = "settings.safeBrowsing"
     static let backgroundPlayback = "settings.backgroundPlayback"
@@ -34,7 +42,7 @@ enum SettingsKey {
 }
 
 enum SearchEngine: String, CaseIterable, Identifiable {
-    case duckDuckGo, startpage, google, naver
+    case duckDuckGo, startpage, braveSearch, ecosia, google, bing, naver, custom
 
     var id: String { rawValue }
 
@@ -42,22 +50,48 @@ enum SearchEngine: String, CaseIterable, Identifiable {
         switch self {
         case .duckDuckGo: "DuckDuckGo"
         case .startpage: "Startpage"
+        case .braveSearch: "Brave Search"
+        case .ecosia: "Ecosia"
         case .google: "Google"
+        case .bing: "Bing"
         case .naver: "네이버"
+        case .custom:
+            UserDefaults.standard.string(forKey: SettingsKey.customSearchName).flatMap { $0.isEmpty ? nil : $0 } ?? "직접 입력"
         }
     }
 
-    var searchURL: String {
+    /// 검색 주소 틀. 검색어 자리는 `%s`.
+    var template: String {
         switch self {
-        case .duckDuckGo: "https://duckduckgo.com/?q="
-        case .startpage: "https://www.startpage.com/do/search?q="
-        case .google: "https://www.google.com/search?q="
-        case .naver: "https://search.naver.com/search.naver?query="
+        case .duckDuckGo: "https://duckduckgo.com/?q=%s"
+        case .startpage: "https://www.startpage.com/do/search?q=%s"
+        case .braveSearch: "https://search.brave.com/search?q=%s"
+        case .ecosia: "https://www.ecosia.org/search?q=%s"
+        case .google: "https://www.google.com/search?q=%s"
+        case .bing: "https://www.bing.com/search?q=%s"
+        case .naver: "https://search.naver.com/search.naver?query=%s"
+        case .custom: UserDefaults.standard.string(forKey: SettingsKey.customSearchTemplate) ?? ""
         }
+    }
+
+    /// 검색어 앞까지의 주소. 주소가 이 검색엔진 결과인지 알아볼 때 쓴다.
+    var searchURL: String {
+        template.components(separatedBy: "%s").first ?? template
+    }
+
+    /// 직접 입력한 주소 틀이 쓸 수 있는지: http(s) 주소이고 `%s`가 있어야 한다.
+    static func isValidTemplate(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        guard trimmed.contains("%s"), let url = URL(string: trimmed.replacingOccurrences(of: "%s", with: "test")),
+              let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http", url.host() != nil else { return false }
+        return true
     }
 
     static var current: SearchEngine {
-        SearchEngine(rawValue: UserDefaults.standard.string(forKey: SettingsKey.searchEngine) ?? "") ?? .duckDuckGo
+        let engine = SearchEngine(rawValue: UserDefaults.standard.string(forKey: SettingsKey.searchEngine) ?? "") ?? .duckDuckGo
+        // 직접 입력을 골랐는데 주소 틀이 비었거나 잘못됐으면 기본값으로.
+        if engine == .custom, !isValidTemplate(engine.template) { return .duckDuckGo }
+        return engine
     }
 }
 

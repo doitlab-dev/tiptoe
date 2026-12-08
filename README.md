@@ -9,8 +9,8 @@ A privacy-focused WebKit browser for iOS. Blocks ads, trackers and cookie banner
 - 소개 / About: https://doitlab.dev/products/tiptoe
 - 개인정보 처리방침 / Privacy Policy: https://doitlab.dev/products/tiptoe/privacy/
 
-이 저장소에는 App Store에 배포된 버전의 소스만 올라옵니다. 지금 버전: 1.0.1 (48)
-This repository contains the source of released versions only. Current: 1.0.1 (48)
+이 저장소에는 App Store에 배포된 버전의 소스만 올라옵니다. 지금 버전: 1.0.2 (49)
+This repository contains the source of released versions only. Current: 1.0.2 (49)
 
 ## 기능 / Features
 

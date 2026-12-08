@@ -48,7 +48,7 @@ struct HomepageSettingsView: View {
 
     private var resolved: URL? {
         let text = draft.trimmingCharacters(in: .whitespaces)
-        guard !text.isEmpty, let url = AddressResolver.resolve(text, searchURL: "") , url.host() != nil else { return nil }
+        guard !text.isEmpty, let url = AddressResolver.resolve(text, template: "%s"), url.host() != nil else { return nil }
         return url
     }
 

@@ -4,10 +4,11 @@ import Foundation
 enum AddressResolver {
     @MainActor
     static func resolve(_ input: String) -> URL? {
-        resolve(input, searchURL: SearchEngine.current.searchURL)
+        resolve(input, template: SearchEngine.current.template)
     }
 
-    static func resolve(_ input: String, searchURL: String) -> URL? {
+    /// - Parameter template: 검색 주소 틀(검색어 자리 `%s`).
+    static func resolve(_ input: String, template: String) -> URL? {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
 
@@ -21,7 +22,7 @@ enum AddressResolver {
         }
 
         let query = text.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.subtracting(["&", "+", "=", "?"])) ?? text
-        return URL(string: searchURL + query)
+        return URL(string: template.replacingOccurrences(of: "%s", with: query))
     }
 
     /// 공백이 없고, 점이 있거나 localhost면 주소로 본다.

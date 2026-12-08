@@ -28,12 +28,40 @@ final class PageLayoutWatcher: NSObject, WKScriptMessageHandler {
         }
         return false;
       };
+      // 페이지 자체가 스크롤되지 않는 앱형 화면(네이버 클립 같은 전체 화면 영상, body 안쪽만 스크롤하는 티웨이·Gmail):
+      // 바 밑에 깔면 아래쪽이 가려지고 스크롤 여백도 소용없으니 양쪽 끝 모두 고정 메뉴가 있는 것처럼 바 앞에서 끝낸다.
+      // 한 번 앱형으로 본 문서는 바 높이 정도를 넘게 길어질 때만 되돌린다: 바 앞에서 끝내 웹뷰가 줄면
+      // 그만큼 "스크롤된다"로 바뀌어 다시 늘리는 진동을 막는다(12/7 리뷰).
+      let wasAppLike = false;
+      const selfScrolls = () => {
+        const se = document.scrollingElement || document.documentElement;
+        return se.scrollHeight > innerHeight + (wasAppLike ? 140 : 8);
+      };
       const check = () => {
         if (!document.body) { return; }
-        const state = { top: fixedAt(4), bottom: fixedAt(innerHeight - 4) };
+        const appLike = !selfScrolls();
+        wasAppLike = appLike;
+        const state = { type: 'layout', top: appLike || fixedAt(4), bottom: appLike || fixedAt(innerHeight - 4) };
         const key = state.top + ',' + state.bottom;
         if (key !== last) { last = key; window.webkit.messageHandlers.\(handlerName).postMessage(state); }
       };
+      // 안쪽 영역 스크롤: 페이지 스크롤뷰가 움직이지 않아 앱이 모르므로 방향을 알려 준다(바 접기·펼치기).
+      // 화면 절반 이상인 큰 영역만(작은 가로 목록·드롭다운은 무시), 6px 넘게 움직였을 때만.
+      const positions = new WeakMap();
+      addEventListener('scroll', (e) => {
+        const el = e.target;
+        if (!el || el === document || el === document.documentElement || el === document.scrollingElement) { return; }
+        if (!(el instanceof Element) || el.clientHeight < innerHeight * 0.5) { return; }
+        const y = el.scrollTop;
+        const prev = positions.has(el) ? positions.get(el) : y;
+        const delta = y - prev;
+        if (Math.abs(delta) < 6) { if (!positions.has(el)) { positions.set(el, y); } return; }
+        positions.set(el, y);
+        window.webkit.messageHandlers.\(handlerName).postMessage({
+          type: 'innerScroll', delta,
+          atTop: y <= 4, atBottom: y + el.clientHeight >= el.scrollHeight - 4,
+        });
+      }, { capture: true, passive: true });
       let timer = null;
       const soon = () => { clearTimeout(timer); timer = setTimeout(check, 400); };
       addEventListener('load', soon);
@@ -57,8 +85,17 @@ final class PageLayoutWatcher: NSObject, WKScriptMessageHandler {
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let webView = message.webView, let tab = tabs.object(forKey: webView),
               let body = message.body as? [String: Any] else { return }
+        if body["type"] as? String == "innerScroll" {
+            tab.innerScrolled(delta: body["delta"] as? Double ?? 0,
+                              atTop: body["atTop"] as? Bool ?? false,
+                              atBottom: body["atBottom"] as? Bool ?? false)
+            return
+        }
         let top = body["top"] as? Bool ?? false
         let bottom = body["bottom"] as? Bool ?? false
+        #if DEBUG
+        NSLog("[Layout] %@ top=%@ bottom=%@", webView.url?.host() ?? "-", top ? "Y" : "N", bottom ? "Y" : "N")
+        #endif
         tab.updateFixedBars(top: top, bottom: bottom)
     }
 }

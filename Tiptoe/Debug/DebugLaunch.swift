@@ -30,6 +30,48 @@ enum DebugLaunch {
     static func run(store: TabStore, showTabs: () -> Void) async {
         let args = ProcessInfo.processInfo.arguments
         if args.contains("-seedDemo") { store.seedDemo() }
+        // `-protectionOff a.com,b.com` / `-protectionOn a.com,b.com`: 이 사이트들의 보호를 끄거나 켠 채로 시작(사이트 시트와 같음).
+        // 시뮬레이터 설정 캐시 때문에 defaults로 넣으면 안 먹는다.
+        for (flag, on) in [("-protectionOff", false), ("-protectionOn", true)] {
+            if let index = args.firstIndex(of: flag), index + 1 < args.count {
+                for host in args[index + 1].split(separator: ",") { SiteSettings.shared.setProtection(on, for: String(host)) }
+            }
+        }
+        if args.contains("-eraseTest") {
+            // 흔적 지우기: 네이버는 지키고 다음은 지운다 → 남은 사이트 데이터·탭 수 확인
+            SiteSettings.shared.setKeptOnErase(true, for: "m.naver.com")
+            _ = store.newTab(url: URL(string: "https://m.naver.com")!)
+            _ = store.newTab(url: URL(string: "https://m.daum.net")!)
+            try? await Task.sleep(for: .seconds(10))
+            let before = await WKWebsiteDataStore.default().dataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes()).map(\.displayName).sorted()
+            NSLog("[EraseTest] before tabs=%d data=%@", store.tabs.count, before.joined(separator: ","))
+            if let library = LibraryStore.shared { await TrailEraser.erase(.everything, tabs: store, library: library) }
+            let after = await WKWebsiteDataStore.default().dataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes()).map(\.displayName).sorted()
+            NSLog("[EraseTest] after tabs=%d data=%@", store.tabs.count, after.joined(separator: ","))
+            SiteSettings.shared.setKeptOnErase(false, for: "m.naver.com")
+        }
+        // `-evalFile <경로>`: 그 파일(자바스크립트, 페이지 공간, await 가능)이 바뀔 때마다 지금 탭에서 실행하고 결과를 로그로.
+        // 앱을 다시 빌드하지 않고 사이트 동작을 단계별로 따라가 볼 때 쓴다(티웨이 검색 등).
+        if let index = args.firstIndex(of: "-evalFile"), index + 1 < args.count {
+            let path = args[index + 1]
+            Task {
+                var lastStamp: Date?
+                while true {
+                    try? await Task.sleep(for: .seconds(1))
+                    guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+                          let stamp = attrs[.modificationDate] as? Date, stamp != lastStamp,
+                          let source = try? String(contentsOfFile: path, encoding: .utf8),
+                          let tab = store.selectedTab else { continue }
+                    lastStamp = stamp
+                    do {
+                        let result = try await tab.webView.callAsyncJavaScript(source, contentWorld: .page)
+                        NSLog("[Eval] %@ => %@", tab.url?.absoluteString ?? "-", String(describing: result ?? "nil"))
+                    } catch {
+                        NSLog("[Eval] error: %@", String(describing: error))
+                    }
+                }
+            }
+        }
         if args.contains("-blankTest"), let tab = store.selectedTab {
             // target=_blank 링크(추적 파라미터 포함)가 새 탭으로 열리는지, SPA 주소 변경이 반영되는지 시험
             await ContentBlocker.shared.prepare()
@@ -113,6 +155,29 @@ enum DebugLaunch {
             await ContentBlocker.shared.prepare()
             store.selectedTab?.load(openURL)
         }
+        if args.contains("-zoomTest"), let tab = store.selectedTab {
+            // 사이트별 확대: example.com 150% → example.org(100%) → example.com(150%)
+            tab.load(URL(string: "https://example.com")!)
+            try? await Task.sleep(for: .seconds(4))
+            tab.pageZoom = 1.5
+            tab.load(URL(string: "https://example.org")!)
+            try? await Task.sleep(for: .seconds(4))
+            let other = tab.pageZoom
+            tab.load(URL(string: "https://example.com")!)
+            try? await Task.sleep(for: .seconds(4))
+            NSLog("[ZoomTest] other=%.2f back=%.2f webView=%.2f", other, tab.pageZoom, tab.webView.pageZoom)
+            tab.pageZoom = 1.0
+        }
+        if args.contains("-pdfTest") {
+            // 페이지 PDF 저장: 다 불러온 뒤 저장하고 다운로드 폴더를 확인(-open이 탭을 새로 만들 수 있어 기다린 뒤에 고른다)
+            try? await Task.sleep(for: .seconds(8))
+            if let tab = store.selectedTab { DownloadManager.shared.savePagePDF(from: tab) }
+            let files = (try? FileManager.default.contentsOfDirectory(at: DownloadManager.folder, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+            for file in files where file.pathExtension == "pdf" {
+                let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                NSLog("[PDFTest] %@ %d bytes", file.lastPathComponent, size)
+            }
+        }
         if args.contains("-hitTest") {
             // 화면 가운데·하단 바 위치를 누르면 어떤 뷰가 터치를 받는지 기록 (웹뷰까지 터치가 내려가는지 확인용)
             try? await Task.sleep(for: .seconds(8))
@@ -153,7 +218,8 @@ enum DebugLaunch {
                 if !DemoSites.usesRealSites {
                     // 보호 시트에 보일 막은 수 (가상 페이지라 실제로 막을 요청이 없다)
                     try? await Task.sleep(for: .seconds(2))
-                    for _ in 0..<23 { store.selectedTab?.recordBlocked() }
+                    let demo = ["doubleclick.net", "googletagmanager.com", "criteo.com", "facebook.net", "adnxs.com", "taboola.com", "analytics.naver.com"]
+                    for i in 0..<23 { store.selectedTab?.recordBlocked(host: demo[i % demo.count]) }
                 }
             }
             return

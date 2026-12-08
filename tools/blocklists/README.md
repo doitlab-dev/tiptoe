@@ -11,6 +11,9 @@
 | KoreanList (한국 사이트 광고, 광고 목록에 합침) | https://easylist-downloads.adblockplus.org/koreanlist.txt | CC BY-SA 3.0 (EasyList 라이선스, 위와 같음) |
 | YousList (한국 사이트 광고, 광고 목록에 합침) | https://raw.githubusercontent.com/yous/YousList/master/youslist.txt | CC BY 4.0 (출처: yous, https://github.com/yous/YousList) |
 | EasyList Cookie List | https://secure.fanboy.co.nz/fanboy-cookiemonster.txt | CC BY 3.0 |
+| Tiptoe Unbreak (추적기 목록 뒤에 합침) | `tools/blocklists/tiptoe-unbreak.txt` | Tiptoe(MPL 2.0) |
+
+**Tiptoe Unbreak:** 일반 규칙이 사이트 자체 파일을 막아 사이트가 깨질 때 넣는 예외(`@@`). 추적기 도메인 자체는 그대로 막고 그 사이트 파일만 허용한다. 줄마다 이유를 적는다. 목록을 새로 받지 않고 예외만 바꿀 때는 이 파일의 규칙을 `convert_network`로 변환해 `privacy.json` 끝에 붙이고 `metadata.json`의 hash를 다시 계산한다(12/7 티웨이 때 한 방법).
 
 출처 표기: "The EasyList authors (https://easylist.to/)". 앱의 설정 > 콘텐츠 차단 화면에 표시한다.
 변환한 JSON도 CC BY-SA로 공개 저장소에 함께 올린다.
@@ -25,7 +28,7 @@ curl -fsSL -o $D/koreanlist.txt https://easylist-downloads.adblockplus.org/korea
 curl -fsSL -o $D/youslist.txt https://raw.githubusercontent.com/yous/YousList/master/youslist.txt
 curl -fsSL -o $D/cookies.txt https://secure.fanboy.co.nz/fanboy-cookiemonster.txt
 python3 -I tools/blocklists/convert.py --out Tiptoe/ContentRules \
-  --list ads=$D/easylist.txt,$D/koreanlist.txt,$D/youslist.txt --list privacy=$D/easyprivacy.txt --list cookies=$D/cookies.txt
+  --list ads=$D/easylist.txt,$D/koreanlist.txt,$D/youslist.txt --list privacy=$D/easyprivacy.txt,tools/blocklists/tiptoe-unbreak.txt --list cookies=$D/cookies.txt
 ```
 
 그다음 시뮬레이터에서 실행해 컴파일 실패가 없는지 확인한다(DEBUG 로그 `[ContentBlocker] ready: ... failure: none`).
@@ -37,3 +40,14 @@ python3 -I tools/blocklists/convert.py --out Tiptoe/ContentRules \
 - `$generichide`·`$elemhide` 예외는 요소 숨김만 끈다(네트워크 차단은 유지). 규칙 순서로 범위를 정한다: 일반 숨김 → generichide → 사이트별 숨김 → elemhide → 네트워크 차단 → 예외 → document.
 - 건너뜀: 정규식 규칙, `redirect`·`csp`·`removeparam` 같은 고급 옵션, 확장 CSS(`:has-text` 등), 스크립틀릿(`##+js`).
 - 막은 수는 실패한 요청을 차단 도메인 목록과 대조한 근사치다(WebKit이 차단 횟수를 알려주지 않음).
+
+## 원격 갱신 (RuleUpdater)
+
+앱은 하루 한 번까지 `https://doitlab.dev/products/tiptoe/rules/manifest.json`을 확인해, 앱에 든 것보다 새 목록이 있으면 받아 쓴다(설정 > 콘텐츠 차단 > 차단 목록 자동 갱신). 실행 코드는 받지 않고 규칙 JSON·도메인 목록·유튜브 정리 키(문자열)만 받는다.
+
+1. 위 갱신 절차로 `Tiptoe/ContentRules/`를 새로 만든다(버전 문자열은 만든 시각 yyyyMMddHHmm으로 시작해야 앱이 새 것으로 안다).
+2. `python3 -I tools/blocklists/publish.py --rules Tiptoe/ContentRules --youtube tools/blocklists/youtube.json --out <폴더>`
+3. `<폴더>`를 두잇랩 홈페이지 `public/products/tiptoe/rules/`에 올려 배포한다.
+4. 유튜브 광고가 다시 보이면 uBlock 필터의 youtube json-prune 항목을 보고 `youtube.json`의 키만 고쳐 2~3을 한다(앱 업데이트 없이 반영).
+
+시험: DEBUG 빌드에 `-rulesBaseURL http://127.0.0.1:8765/ -rules.lastChecked 0`을 주고 `python3 -m http.server 8765`로 묶음 폴더를 띄운다.

@@ -12,21 +12,36 @@ import WebKit
 /// 유튜브가 구조를 바꾸면 uBlock 필터(uBlockOrigin/uAssets `filters/filters.txt`·`quick-fixes.txt`의 youtube 항목)를 보고 키를 고친다.
 @MainActor
 enum YouTubeAds {
-    /// 지울 키. 플레이어 응답 바로 아래에 있다.
+    /// 지울 키(데이터). 플레이어 응답 바로 아래에 있다. 원격 갱신(`RuleUpdater`)으로 받은 값이 있으면 그걸 쓴다.
     /// - adPlacements·playerAds·adSlots: 광고 일정과 광고 영상 정보
-    /// - auxiliaryUi.messageRenderers.bkaEnforcementMessageViewModel: "광고 차단기는 허용되지 않습니다" 안내
-    static let script = WKUserScript(source: """
+    /// - auxiliaryUi.messageRenderers 아래 bkaEnforcementMessageViewModel: "광고 차단기는 허용되지 않습니다" 안내
+    static let defaultKeys = ["adPlacements", "playerAds", "adSlots"]
+    static let defaultMessageKeys = ["bkaEnforcementMessageViewModel"]
+
+    /// 스크립트 맨 앞 표시. 탭의 스크립트 목록에서 이 스크립트를 찾을 때 쓴다(키가 바뀌면 본문이 달라지므로).
+    private static let marker = "/*tiptoe:youtube-ads*/"
+    private static var cached: (keys: [String], messageKeys: [String], script: WKUserScript)?
+
+    /// 지금 키로 만든 스크립트. 키는 JSON 문자열 배열로만 넣는다(받은 데이터가 코드로 실행되지 않게).
+    static var script: WKUserScript {
+        let keys = RuleUpdater.youTubeKeys ?? defaultKeys
+        let messageKeys = RuleUpdater.youTubeMessageKeys ?? defaultMessageKeys
+        if let cached, cached.keys == keys, cached.messageKeys == messageKeys { return cached.script }
+        let keysJSON = jsonArray(keys)
+        let messageKeysJSON = jsonArray(messageKeys)
+        let made = WKUserScript(source: marker + """
     (() => {
       const h = location.hostname;
       if (!/(^|\\.)(youtube\\.com|youtube-nocookie\\.com)$/.test(h)) return;
-      const KEYS = ['adPlacements', 'playerAds', 'adSlots'];
-      const MARKS = ['"adPlacements"', '"playerAds"', '"adSlots"', 'bkaEnforcementMessageViewModel'];
+      const KEYS = \(keysJSON);
+      const MESSAGE_KEYS = \(messageKeysJSON);
+      const MARKS = KEYS.map((k) => '"' + k + '"').concat(MESSAGE_KEYS);
       const clean = (o) => {
         if (!o || typeof o !== 'object') return false;
         let hit = false;
         for (const k of KEYS) if (k in o) { delete o[k]; hit = true; }
         const mr = o.auxiliaryUi && o.auxiliaryUi.messageRenderers;
-        if (mr && 'bkaEnforcementMessageViewModel' in mr) { delete mr.bkaEnforcementMessageViewModel; hit = true; }
+        if (mr) for (const k of MESSAGE_KEYS) if (k in mr) { delete mr[k]; hit = true; }
         return hit;
       };
       // 플레이어 응답은 그대로, 또는 { playerResponse }·[{ playerResponse }] 안에 온다.
@@ -72,16 +87,27 @@ enum YouTubeAds {
       } catch (_) {}
     })();
     """, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
+        cached = (keys, messageKeys, made)
+        return made
+    }
+
+    private static func jsonArray(_ values: [String]) -> String {
+        let safe = values.filter { $0.range(of: "^[A-Za-z0-9_]{1,80}$", options: .regularExpression) != nil }
+        let data = (try? JSONSerialization.data(withJSONObject: safe)) ?? Data("[]".utf8)
+        return String(decoding: data, as: UTF8.self)
+    }
 
     /// 탭의 스크립트 목록에 넣거나 뺀다. WebKit은 스크립트 하나만 빼는 기능이 없어서 전부 지우고 다시 붙인다.
     /// 메인 프레임 이동 직전에 불러야 다음 문서부터 반영된다.
     static func sync(_ controller: WKUserContentController, enabled: Bool) {
         let current = controller.userScripts
-        let isInstalled = current.contains { $0.source == script.source }
-        guard isInstalled != enabled else { return }
-        let others = current.filter { $0.source != script.source }
+        let wanted = script
+        let isInstalled = current.contains { $0.source == wanted.source }
+        let hasOld = current.contains { $0.source.hasPrefix(marker) && $0.source != wanted.source }
+        guard isInstalled != enabled || hasOld else { return }
+        let others = current.filter { !$0.source.hasPrefix(marker) }
         controller.removeAllUserScripts()
-        if enabled { controller.addUserScript(script) }
+        if enabled { controller.addUserScript(wanted) }
         for s in others { controller.addUserScript(s) }
     }
 }

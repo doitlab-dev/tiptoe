@@ -9,7 +9,13 @@ import WebKit
 final class BrowserTab: NSObject, Identifiable {
     let id: UUID
     let isPrivate: Bool
-    let webView: WKWebView
+    /// 웹뷰는 처음 쓸 때 만든다(복원한 탭은 선택될 때). 탭이 수십 개여도 앱을 켤 때 웹뷰를 한꺼번에 만들지 않고,
+    /// 창이 생기기 전에 만들어지는 일도 없다(CLAUDE.md 첫 터치 크래시).
+    @ObservationIgnored private(set) lazy var webView: WKWebView = makeWebView()
+    /// 웹뷰를 만들었는지. 안 만든 탭은 닫거나 저장할 때 웹뷰를 새로 만들지 않는다.
+    @ObservationIgnored private(set) var hasWebView = false
+    /// 페이지가 연 새 창일 때 WebKit이 넘겨준 설정 (웹뷰를 만들 때 그대로 쓴다).
+    @ObservationIgnored private var givenConfiguration: WKWebViewConfiguration?
 
     /// 속한 그룹. nil이면 "그룹 없음".
     var groupID: UUID?
@@ -42,7 +48,7 @@ final class BrowserTab: NSObject, Identifiable {
     /// WebKit이 스크롤을 놓치고 손을 뗄 때 탭으로 처리해 링크가 열린다(11/30 실기기, Gmail 목록). 그래서 스크롤이 끝난 뒤에 적용한다.
     func updateFixedBars(top: Bool, bottom: Bool) {
         let scrollView = webView.scrollView
-        if scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating {
+        if scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating || isUserScrolling {
             pendingFixedBars = (top, bottom)
             return
         }
@@ -84,6 +90,8 @@ final class BrowserTab: NSObject, Identifiable {
     var onRequestNewTab: ((_ configuration: WKWebViewConfiguration, _ opener: BrowserTab) -> WKWebView?)?
     /// 페이지가 window.close()를 불렀을 때 (페이지가 연 새 창만 닫는다).
     @ObservationIgnored var onRequestClose: ((BrowserTab) -> Void)?
+    /// 링크 길게 누르기 메뉴: 뒤에서 새 탭으로 열기(`inPrivate` = 시크릿 탭으로).
+    @ObservationIgnored var onOpenLinkInBackground: ((_ url: URL, _ inPrivate: Bool) -> Void)?
     /// 페이지 스크립트가 연 새 창인지 (window.close()는 이런 창만 닫을 수 있다).
     @ObservationIgnored var wasOpenedByPage = false
     /// 페이지를 한 번이라도 띄웠는지 (새 창이 바로 다운로드로 바뀐 빈 탭인지 판단).
@@ -107,6 +115,11 @@ final class BrowserTab: NSObject, Identifiable {
     /// 바를 숨기거나 펼친 마지막 시각 (레이아웃 변화로 바가 계속 접혔다 펴지는 것 방지).
     @ObservationIgnored
     private var lastBarToggle = Date.distantPast
+    /// 안쪽 영역 스크롤이 멈추기를 기다리는 중 (`innerScrolled`).
+    @ObservationIgnored private var innerScrollEnd: Task<Void, Never>?
+    #if DEBUG
+    @ObservationIgnored private var debugPulled = false
+    #endif
     /// SPA(history.pushState) 이동은 내비게이션 콜백이 오지 않으므로 웹뷰 속성을 직접 지켜본다.
     @ObservationIgnored
     private var observations: [NSKeyValueObservation] = []
@@ -122,8 +135,26 @@ final class BrowserTab: NSObject, Identifiable {
         self.id = id
         self.isPrivate = isPrivate
         self.groupID = groupID
+        self.givenConfiguration = configuration
+        super.init()
+    }
+
+    /// 웹뷰를 만든 탭들 (설정을 열린 탭에 바로 반영할 때).
+    private static let liveTabs = NSHashTable<BrowserTab>.weakObjects()
+
+    /// 설정 > 안전한 브라우징을 바꾸면 열린 탭에도 바로 반영한다(예전엔 새로 연 탭부터 적용).
+    static func applySafeBrowsingToOpenTabs() {
+        let on = SettingsKey.bool(SettingsKey.safeBrowsing)
+        for tab in liveTabs.allObjects where !tab.isShutDown {
+            tab.webView.configuration.preferences.isFraudulentWebsiteWarningEnabled = on
+        }
+    }
+
+    private func makeWebView() -> WKWebView {
+        hasWebView = true
+        Self.liveTabs.add(self)
         let resolved: WKWebViewConfiguration
-        if let given = configuration {
+        if let given = givenConfiguration {
             // 페이지가 연 새 창: WebKit이 준 설정을 그대로 써야 하지만, 스크립트·차단 규칙을 담는 컨트롤러는
             // 부모 탭과 공유하면 한쪽의 사이트별 예외가 다른 쪽을 덮어쓰므로 새로 만든다.
             given.userContentController = WKUserContentController()
@@ -132,40 +163,42 @@ final class BrowserTab: NSObject, Identifiable {
         } else {
             resolved = Self.makeConfiguration(isPrivate: isPrivate)
         }
-        webView = WKWebView(frame: .zero, configuration: resolved)
-        webView.allowsBackForwardNavigationGestures = true
-        webView.isFindInteractionEnabled = true
-        super.init()
-        webView.navigationDelegate = self
-        webView.uiDelegate = self
-        webView.scrollView.delegate = self
-        ContentBlocker.shared.register(webView.configuration.userContentController, isPrivate: isPrivate)
-        BlockCounter.shared.register(webView, tab: self)
-        ElementPicker.shared.register(webView, tab: self)
+        givenConfiguration = nil
+        let wv = WKWebView(frame: .zero, configuration: resolved)
+        wv.allowsBackForwardNavigationGestures = true
+        wv.isFindInteractionEnabled = true
+        wv.navigationDelegate = self
+        wv.uiDelegate = self
+        wv.scrollView.delegate = self
+        installPullToRefresh(on: wv)
+        ContentBlocker.shared.register(wv.configuration.userContentController, isPrivate: isPrivate)
+        BlockCounter.shared.register(wv, tab: self)
+        ElementPicker.shared.register(wv, tab: self)
         observations = [
-            webView.observe(\.url) { [weak self] _, _ in MainActor.assumeIsolated { self?.syncFromObservation() } },
-            webView.observe(\.estimatedProgress) { [weak self] webView, _ in
+            wv.observe(\.url) { [weak self] _, _ in MainActor.assumeIsolated { self?.syncFromObservation() } },
+            wv.observe(\.estimatedProgress) { [weak self] webView, _ in
                 MainActor.assumeIsolated { self?.loadProgress = webView.estimatedProgress }
             },
-            webView.observe(\.isLoading) { [weak self] webView, _ in
+            wv.observe(\.isLoading) { [weak self] webView, _ in
                 MainActor.assumeIsolated { self?.isLoading = webView.isLoading }
             },
-            webView.observe(\.title) { [weak self] _, _ in MainActor.assumeIsolated { self?.syncFromObservation() } },
-            webView.observe(\.canGoBack) { [weak self] _, _ in MainActor.assumeIsolated { self?.syncFromObservation() } },
-            webView.observe(\.canGoForward) { [weak self] _, _ in MainActor.assumeIsolated { self?.syncFromObservation() } },
+            wv.observe(\.title) { [weak self] _, _ in MainActor.assumeIsolated { self?.syncFromObservation() } },
+            wv.observe(\.canGoBack) { [weak self] _, _ in MainActor.assumeIsolated { self?.syncFromObservation() } },
+            wv.observe(\.canGoForward) { [weak self] _, _ in MainActor.assumeIsolated { self?.syncFromObservation() } },
             // 페이지 바탕색이 바뀌면(다크 모드 전환 등) 상태바 뒤 색도 따라간다. 다 불러올 때 한 번만 읽으면
             // 시크릿 탭(어두운 화면)에서 다크 모드를 따르는 페이지의 상태바 뒤가 흰색으로 남았다(12/3).
-            webView.observe(\.underPageBackgroundColor) { [weak self] _, _ in
+            wv.observe(\.underPageBackgroundColor) { [weak self] _, _ in
                 MainActor.assumeIsolated { if self?.pageColor != nil { self?.updatePageColor() } }
             },
         ]
-        MediaWatcher.shared.register(webView, tab: self)
-        DownloadNameHints.shared.register(webView, tab: self)
-        PageLayoutWatcher.shared.register(webView, tab: self)
+        MediaWatcher.shared.register(wv, tab: self)
+        DownloadNameHints.shared.register(wv, tab: self)
+        PageLayoutWatcher.shared.register(wv, tab: self)
         #if DEBUG
         let hasWindow = UIApplication.shared.connectedScenes.contains { ($0 as? UIWindowScene)?.keyWindow != nil }
         NSLog("[BrowserTab] web view created, key window exists: %@", hasWindow ? "yes" : "NO")
         #endif
+        return wv
     }
 
     /// 일반 탭은 기본 저장소를 공유하고, 시크릿 탭은 시크릿 세션마다 새 비영구 저장소를 쓴다.
@@ -191,6 +224,14 @@ final class BrowserTab: NSObject, Identifiable {
         guard let host, !host.isEmpty else { return false }
         if isPrivate, privateAppOpenHosts.contains(host) { return true }
         return (UserDefaults.standard.stringArray(forKey: SettingsKey.appOpenAllowedHosts) ?? []).contains(host)
+    }
+
+    /// 흔적 지우기(탭 유지): 열린 시크릿 탭은 그대로 두고 시크릿 저장소의 데이터와 세션 기억만 지운다.
+    static func clearPrivateSessionData() async {
+        privateAppOpenHosts.removeAll()
+        HTTPSUpgrade.clearPrivateSession()
+        FaviconLoader.shared.clearPrivateSession()
+        await privateDataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
     }
 
     static func endPrivateSession() {
@@ -237,6 +278,9 @@ final class BrowserTab: NSObject, Identifiable {
         if SettingsKey.bool(SettingsKey.backgroundPlayback) {
             controller.addUserScript(backgroundPlaybackScript)
         }
+        if SettingsKey.bool(SettingsKey.stripTrackingParameters) {
+            controller.addUserScript(LinkUnwrapper.canonicalScript)
+        }
     }
 
     /// 백그라운드 재생: 페이지에는 항상 "화면에 보이는 중"으로 알린다.
@@ -260,7 +304,7 @@ final class BrowserTab: NSObject, Identifiable {
     /// 카드형 미리보기를 갱신한다. 탭 화면을 열기 직전에 현재 탭에서 호출.
     /// 화면에 보이는 탭만 찍을 수 있다(창에 없는 웹뷰는 빈 그림이 나온다).
     func captureSnapshot() async {
-        guard webView.window != nil, let capturedURL = url, !isShutDown, !webView.isLoading else { return }
+        guard hasWebView, webView.window != nil, let capturedURL = url, !isShutDown, !webView.isLoading else { return }
         let generation = navigationGeneration
         let config = WKSnapshotConfiguration()
         config.snapshotWidth = 300
@@ -325,6 +369,7 @@ final class BrowserTab: NSObject, Identifiable {
     /// 저장할 뒤로/앞으로 기록. 아직 불러오지 않은 탭은 이전에 저장한 값을 그대로 쓴다.
     var interactionStateData: Data? {
         if let pendingRestore { return pendingRestore.state }
+        guard hasWebView else { return nil }
         return webView.interactionState as? Data
     }
 
@@ -342,9 +387,14 @@ final class BrowserTab: NSObject, Identifiable {
     /// 이동을 시작할 때마다 올라가는 번호 (미리보기를 찍는 사이 다른 이동이 시작됐는지 확인).
     @ObservationIgnored private var navigationGeneration = 0
 
-    func recordBlocked() {
+    /// 이 페이지에서 막은 도메인과 횟수 (사이트 보호 화면에 보여 준다).
+    private(set) var blockedDomains: [String: Int] = [:]
+    @ObservationIgnored private var pendingDomains: [String: Int] = [:]
+
+    func recordBlocked(host: String) {
         guard !isShutDown else { return }
         pendingBlocked += 1
+        pendingDomains[host, default: 0] += 1
         guard blockedFlush == nil else { return }
         blockedFlush = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(500))
@@ -354,6 +404,8 @@ final class BrowserTab: NSObject, Identifiable {
             pendingBlocked = 0
             blockedFlush = nil
             blockedCount += count
+            blockedDomains.merge(pendingDomains, uniquingKeysWith: +)
+            pendingDomains = [:]
             if !isPrivate { ProtectionStats.shared.record(count) }
         }
         #if DEBUG
@@ -393,8 +445,12 @@ final class BrowserTab: NSObject, Identifiable {
         blockedFlush = nil
         pendingBlocked = 0
         pendingFixedBars = nil
+        innerScrollEnd?.cancel()
+        innerScrollEnd = nil
         if isUserScrolling { isUserScrolling = false }
         if isPicking { isPicking = false; pickSelection = nil }
+        spaVisitTask?.cancel()
+        guard hasWebView else { return }  // 한 번도 연 적 없는 복원 탭: 닫으려고 웹뷰를 만들지 않는다.
         webView.stopLoading()
         webView.pauseAllMediaPlayback()
         webView.setAllMediaPlaybackSuspended(true)
@@ -467,6 +523,8 @@ final class BrowserTab: NSObject, Identifiable {
         set {
             zoomValue = min(max(newValue, 0.5), 3.0)
             webView.pageZoom = zoomValue
+            // 사이트별로 기억해 다음에 그 사이트를 열 때 같은 크기로(다른 사이트에는 번지지 않게).
+            if let host = url?.host() { SiteSettings.shared.setPageZoom(zoomValue, for: host, isPrivate: isPrivate) }
         }
     }
 
@@ -539,7 +597,35 @@ final class BrowserTab: NSObject, Identifiable {
     func goBack() { webView.goBack() }
     func goForward() { webView.goForward() }
     func reload() { webView.reload() }
-    func stopLoading() { webView.stopLoading() }
+
+    /// 맨 위에서 아래로 당기면 새로고침(Safari와 같게). 새 페이지가 그려지기 시작하거나 실패하면 동그라미를 거둔다.
+    private func installPullToRefresh(on webView: WKWebView) {
+        let control = UIRefreshControl()
+        control.tintColor = UIColor(named: "AccentColor")
+        control.addAction(UIAction { [weak self, weak control] _ in
+            guard let self, self.url != nil, !self.isShutDown else { control?.endRefreshing(); return }
+            self.isBarCollapsed = false
+            self.webView.reload()
+            // 같은 문서를 캐시로 다시 그리는 등 완료 알림이 늦거나 안 오는 경우 대비(다시 당기면 이전 예약은 취소).
+            self.refreshTimeout?.cancel()
+            self.refreshTimeout = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(8))
+                if !Task.isCancelled { control?.endRefreshing() }
+            }
+        }, for: .valueChanged)
+        webView.scrollView.refreshControl = control
+    }
+
+    @ObservationIgnored private var refreshTimeout: Task<Void, Never>?
+
+    private func endPullToRefresh() {
+        refreshTimeout?.cancel()
+        if let control = webView.scrollView.refreshControl, control.isRefreshing { control.endRefreshing() }
+    }
+    func stopLoading() {
+        webView.stopLoading()
+        endPullToRefresh()
+    }
 
     fileprivate func updatePageColor() {
         pageColor = webView.underPageBackgroundColor
@@ -548,9 +634,30 @@ final class BrowserTab: NSObject, Identifiable {
     /// 웹뷰 속성이 바뀌었을 때(SPA 이동 포함). 아직 불러오지 않은 복원 탭은 저장된 주소·제목을 유지한다.
     private func syncFromObservation() {
         guard pendingRestore == nil, !isShutDown, webView.url != nil else { return }
-        let changed = url != webView.url || title != (webView.title ?? "")
+        let urlChanged = url != webView.url
+        let changed = urlChanged || title != (webView.title ?? "")
         syncState()
         if changed { markStateChanged() }
+        if urlChanged, !webView.isLoading { scheduleSPAVisit() }
+    }
+
+    /// 주소만 바뀌는 페이지 이동(SPA, history.pushState)은 "다 불러옴" 알림이 오지 않아 방문 기록이 빠졌다.
+    /// 주소가 바뀌고 1초 동안 그대로면(제목도 보통 그사이 바뀐다) 기록한다.
+    @ObservationIgnored private var spaVisitTask: Task<Void, Never>?
+
+    private func scheduleSPAVisit() {
+        guard !isPrivate else { return }
+        spaVisitTask?.cancel()
+        let target = webView.url
+        spaVisitTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let self, !self.isShutDown, !self.webView.isLoading,
+                  let url = self.webView.url, url == target, !url.isFileURL else { return }
+            LibraryStore.shared?.recordVisit(url: url, title: self.webView.title ?? "")
+            #if DEBUG
+            NSLog("[History] SPA visit %@ (%@), latest=%@", url.absoluteString, self.webView.title ?? "", LibraryStore.shared?.history.first?.urlString ?? "-")
+            #endif
+        }
     }
 
     fileprivate func syncState() {
@@ -640,8 +747,11 @@ extension BrowserTab: WKNavigationDelegate {
         }
 
         var result = target
-        if SettingsKey.bool(SettingsKey.stripTrackingParameters), let cleaned = TrackingParameters.clean(result) {
-            result = cleaned
+        if SettingsKey.bool(SettingsKey.stripTrackingParameters) {
+            // 추적용 중간 주소(google.com/url?q= 등)와 AMP 뷰어 주소는 실제 주소로, 그다음 추적 파라미터를 지운다.
+            if let inner = LinkUnwrapper.unwrap(result) { result = inner }
+            if let original = LinkUnwrapper.deAMP(result) { result = original }
+            if let cleaned = TrackingParameters.clean(result) { result = cleaned }
         }
         // 방금 https로 바꿔 보낸 사이트가 다시 http로 돌려보내면(서버가 http만 고집) 또 바꾸지 않는다(무한 리디렉션 방지).
         let bouncedBack = upgradedFromHTTP?.host() == result.host() && result.scheme == "http"
@@ -681,12 +791,21 @@ extension BrowserTab: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        endPullToRefresh()
         #if DEBUG
         if let navStart { NSLog("[NavTiming] %@ commit %@", url?.host() ?? "-", String(describing: ContinuousClock.now - navStart)) }
         #endif
         if isPicking { isPicking = false; pickSelection = nil }
         if hasPlayingVideo { hasPlayingVideo = false }
+        // 사이트별 확대: 이 사이트에 기억해 둔 크기로(없으면 100%).
+        if let host = webView.url?.host() {
+            let zoom = CGFloat(SiteSettings.shared.pageZoom(for: host, isPrivate: isPrivate))
+            if abs(zoom - zoomValue) > 0.001 { zoomValue = zoom; webView.pageZoom = zoom }
+        }
         if blockedCount != 0 { blockedCount = 0 }
+        if !blockedDomains.isEmpty { blockedDomains = [:] }
+        spaVisitTask?.cancel()
+        pendingDomains = [:]
         // 이전 페이지에서 세던 차단 수가 새 페이지에 더해지지 않게.
         blockedFlush?.cancel()
         blockedFlush = nil
@@ -722,6 +841,47 @@ extension BrowserTab: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         #if DEBUG
         if let navStart { NSLog("[NavTiming] %@ finish %@", webView.url?.host() ?? "-", String(describing: ContinuousClock.now - navStart)) }
+        // 당겨서 새로고침 확인: 한 번 당긴 것처럼 실행하고, 다시 불러온 뒤 동그라미가 거둬졌는지 본다.
+        if ProcessInfo.processInfo.arguments.contains("-pullTest"), !debugPulled, let control = webView.scrollView.refreshControl {
+            debugPulled = true
+            control.beginRefreshing()
+            control.sendActions(for: .valueChanged)
+            NSLog("[PullTest] pulled, refreshing=%@", control.isRefreshing ? "Y" : "N")
+        } else if ProcessInfo.processInfo.arguments.contains("-pullTest"), debugPulled {
+            NSLog("[PullTest] reloaded, refreshing=%@", webView.scrollView.refreshControl?.isRefreshing == true ? "Y" : "N")
+        }
+        // 하단 바 배치 판단 재료(PageLayoutWatcher): 페이지가 스스로 스크롤하는지, 아래·위 끝에 무엇이 있는지.
+        if ProcessInfo.processInfo.arguments.contains("-layoutProbe") {
+            Task {
+                try? await Task.sleep(for: .seconds(4))
+                let result = try? await webView.callAsyncJavaScript("""
+                    const se = document.scrollingElement;
+                    const at = (y) => document.elementsFromPoint(innerWidth / 2, y).slice(0, 6).map((el) => {
+                      const out = [];
+                      for (let n = el; n && n !== document.documentElement; n = n.parentElement) {
+                        const cs = getComputedStyle(n);
+                        if (cs.position !== 'static' || /(auto|scroll)/.test(cs.overflowY)) {
+                          const r = n.getBoundingClientRect();
+                          out.push(`${n.tagName}.${String(n.className).slice(0, 30)} ${cs.position} ov=${cs.overflowY} y=${Math.round(r.top)} h=${Math.round(r.height)} sh=${n.scrollHeight}`);
+                        }
+                      }
+                      return out.slice(0, 4).join(' < ');
+                    });
+                    return JSON.stringify({ inner: innerHeight, docScroll: se.scrollHeight, bottom: at(innerHeight - 4), top: at(4) }, null, 1);
+                    """, contentWorld: .page)
+                NSLog("[LayoutProbe] %@ fixedTop=%@ fixedBottom=%@ %@", webView.url?.absoluteString ?? "-", hasFixedTopBar ? "Y" : "N", hasFixedBottomBar ? "Y" : "N", String(describing: result ?? "nil"))
+                // 안쪽 스크롤 영역이 있으면 조금씩 내려 보고 바가 접히는지 본다.
+                _ = try? await webView.callAsyncJavaScript("""
+                    const all = [document.body, ...document.querySelectorAll('div,main,section')];
+                    const el = all.find((n) => n && n.scrollHeight > n.clientHeight + 100 && /(auto|scroll)/.test(getComputedStyle(n).overflowY) && n.clientHeight > innerHeight * 0.5);
+                    if (!el) return false;
+                    for (let i = 0; i < 8; i++) { el.scrollTop += 40; await new Promise((r) => setTimeout(r, 30)); }
+                    return true;
+                    """, contentWorld: .page)
+                try? await Task.sleep(for: .seconds(1))
+                NSLog("[LayoutProbe] after inner scroll: collapsed=%@ scrolling=%@ fixedBottom=%@", isBarCollapsed ? "Y" : "N", isUserScrolling ? "Y" : "N", hasFixedBottomBar ? "Y" : "N")
+            }
+        }
         // 유튜브 광고 항목이 지워졌는지 확인(YouTubeAds): 원본 HTML에 광고 정보가 있었는지와 플레이어가 받은 값 비교.
         if ProcessInfo.processInfo.arguments.contains("-ytCheck"), webView.url?.host()?.hasSuffix("youtube.com") == true {
             Task {
@@ -759,6 +919,7 @@ extension BrowserTab: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+        endPullToRefresh()
         syncState()
     }
 
@@ -821,6 +982,7 @@ extension BrowserTab: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+        endPullToRefresh()
         syncState()
         // https로 바꿔 연 페이지가 실패하면 HTTP로 계속할지 묻는다.
         let code = (error as NSError).code
@@ -848,6 +1010,45 @@ extension BrowserTab: WKUIDelegate {
             return nil
         }
         return onRequestNewTab?(configuration, self)
+    }
+
+    // MARK: 링크 길게 누르기 메뉴
+    // 기본 메뉴(열기·복사·공유·이미지 저장 등)는 그대로 두고, 링크면 위에 Tiptoe 항목을 얹는다:
+    // 뒤에서 새 탭으로·시크릿 탭으로 열기, 추적 파라미터를 뺀 링크 복사·공유.
+
+    func webView(_ webView: WKWebView, contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo,
+                 completionHandler: @escaping (UIContextMenuConfiguration?) -> Void) {
+        guard let link = elementInfo.linkURL, let scheme = link.scheme?.lowercased(), ["http", "https"].contains(scheme) else {
+            completionHandler(UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { UIMenu(children: $0) })
+            return
+        }
+        let clean = TrackingParameters.shareable(link)
+        let isPrivate = self.isPrivate
+        completionHandler(UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] suggested in
+            var ours: [UIMenuElement] = [
+                UIAction(title: "새 탭에서 열기", image: UIImage(systemName: "plus.square.on.square")) { _ in
+                    self?.onOpenLinkInBackground?(link, false)
+                },
+            ]
+            if !isPrivate {
+                ours.append(UIAction(title: "시크릿 탭에서 열기", image: UIImage(systemName: "eye.slash")) { _ in
+                    self?.onOpenLinkInBackground?(link, true)
+                })
+            }
+            ours.append(UIAction(title: "링크 복사", image: UIImage(systemName: "doc.on.doc")) { _ in
+                UIPasteboard.general.url = clean
+            })
+            ours.append(UIAction(title: "공유…", image: UIImage(systemName: "square.and.arrow.up")) { _ in
+                Presenter.share([clean])
+            })
+            // 기본 항목 중 링크 복사·공유는 위의 깨끗한 링크 버전과 겹쳐서 뺀다(나머지: 열기, 이미지 저장·복사 등).
+            let rest = suggested.filter { element in
+                guard let action = element as? UIAction else { return true }
+                let id = action.identifier.rawValue.lowercased()
+                return !(id.contains("copy") && !id.contains("image")) && !id.contains("share")
+            }
+            return UIMenu(children: [UIMenu(options: .displayInline, children: ours), UIMenu(options: .displayInline, children: rest)])
+        })
     }
 
     /// window.close(): 소셜 로그인·결제 팝업처럼 페이지가 연 창이 스스로 닫을 때.
@@ -930,9 +1131,33 @@ extension BrowserTab: UIScrollViewDelegate {
 
     private func scrollingEnded() {
         let scrollView = webView.scrollView
-        guard !scrollView.isTracking, !scrollView.isDragging, !scrollView.isDecelerating else { return }
+        guard !scrollView.isTracking, !scrollView.isDragging, !scrollView.isDecelerating, innerScrollEnd == nil else { return }
         if isUserScrolling { isUserScrolling = false }
         applyPendingFixedBars()
+    }
+
+    /// 페이지 안쪽 영역이 스크롤됐다(`PageLayoutWatcher`). body 안쪽만 스크롤하는 사이트(티웨이 등)는 페이지 스크롤뷰가
+    /// 움직이지 않아 위 판단이 돌지 않는다. 같은 규칙으로 바를 접고 펼치고, 멈출 때까지(0.4초 조용) 스크롤 중으로 본다:
+    /// 이런 사이트는 바 앞에서 페이지가 끝나 바가 접히면 웹페이지 높이가 바뀌는데, 스크롤 도중에 바꾸면 손 뗄 때 링크가 눌린다(Gmail, 11/30).
+    func innerScrolled(delta: Double, atTop: Bool, atBottom: Bool) {
+        guard !isShutDown else { return }
+        if !isUserScrolling { isUserScrolling = true }
+        innerScrollEnd?.cancel()
+        innerScrollEnd = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, let self else { return }
+            self.innerScrollEnd = nil
+            self.scrollingEnded()
+        }
+        if atTop {
+            if isBarCollapsed { isBarCollapsed = false }
+        } else if atBottom {
+            if isBarCollapsed, Date().timeIntervalSince(lastBarToggle) > 0.5 { isBarCollapsed = false }
+        } else if delta > 0, !isBarCollapsed {
+            if !isPicking { isBarCollapsed = true }
+        } else if delta < 0, isBarCollapsed {
+            isBarCollapsed = false
+        }
     }
 
     func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {

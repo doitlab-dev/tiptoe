@@ -93,7 +93,7 @@ final class BackgroundPlayback {
     private func willResignActive() {
         guard isEnabled, let store else { return }
         // 지금 보고 있는 탭만 (뒤에 깔린 탭의 영상까지 다시 틀지 않도록).
-        guard let tab = store.selectedTab, tab.url != nil else { return }
+        guard let tab = store.selectedTab, tab.url != nil, tab.hasWebView else { return }
         markTask = Task {
             let marked = try? await tab.webView.callAsyncJavaScript(Self.markScript, contentWorld: Self.world)
             #if DEBUG
@@ -110,7 +110,7 @@ final class BackgroundPlayback {
         guard isEnabled else { return }
         // 표시(willResignActive) 결과를 기다리지 않는다: 같은 페이지로 가는 스크립트는 순서대로 실행되므로
         // 다시 틀기 스크립트는 항상 표시 뒤에 돈다. (예전엔 표시 결과가 늦게 와서 아무것도 다시 틀지 않는 경우가 있었다.)
-        guard let tab = store?.selectedTab, tab.url != nil, !tab.isShutDown else { return }
+        guard let tab = store?.selectedTab, tab.url != nil, tab.hasWebView, !tab.isShutDown else { return }
         resumeTask?.cancel()
         // 백그라운드 실행 시간: 시간이 다 되면(만료) 남은 작업을 멈추고 정확히 한 번 반납한다.
         let token = BackgroundTaskToken()

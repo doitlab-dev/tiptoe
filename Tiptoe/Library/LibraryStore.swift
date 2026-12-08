@@ -1,3 +1,4 @@
+import CoreData
 import Foundation
 import Observation
 import SwiftData
@@ -23,6 +24,66 @@ final class LibraryStore {
         context = container?.mainContext
         reload()
         migrateFavoritesToShortcuts()
+        #if DEBUG
+        NSLog("[LibraryStore] bookmarks=%d folders=%d shortcuts=%d history=%d", bookmarks.count, folders.count, shortcuts.count, history.count)
+        #endif
+        // iCloud 동기화: 다른 기기에서 바뀐 내용이 들어오면 다시 읽고, 같은 주소의 북마크·바로가기가 겹치면 하나만 남긴다
+        // (두 기기에 같은 북마크가 있던 채로 동기화를 켜면 양쪽 것이 모두 들어온다).
+        if AppDatabase.isSyncEnabled {
+            remoteObserver = NotificationCenter.default.addObserver(forName: .NSPersistentStoreRemoteChange, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { LibraryStore.shared?.remoteChanged() }
+            }
+            removeDuplicates()
+        }
+    }
+
+    @ObservationIgnored private var remoteObserver: NSObjectProtocol?
+    @ObservationIgnored private var remoteReload: Task<Void, Never>?
+
+    private func remoteChanged() {
+        // 한꺼번에 여러 알림이 오므로 잠깐 모아서 한 번만.
+        remoteReload?.cancel()
+        remoteReload = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled, let self else { return }
+            self.reload()
+            self.removeDuplicates()
+        }
+    }
+
+    /// 주소가 같은 북마크(같은 폴더)·바로가기, 이름이 같은 폴더가 여러 개면 가장 먼저 만든 것만 남긴다.
+    func removeDuplicates() {
+        guard let context else { return }
+        var removed = 0
+        var seenFolders: [String: BookmarkFolder] = [:]
+        var folderRemap: [UUID: UUID] = [:]
+        // 같은 시각이면 id 순: 두 기기가 같은 쪽을 남기게(서로 다른 사본을 지워 둘 다 사라지지 않게).
+        let older: (Date, UUID, Date, UUID) -> Bool = { $0 != $2 ? $0 < $2 : $1.uuidString < $3.uuidString }
+        for folder in folders.sorted(by: { older($0.createdAt, $0.id, $1.createdAt, $1.id) }) {
+            if let first = seenFolders[folder.name] {
+                folderRemap[folder.id] = first.id
+                context.delete(folder)
+                removed += 1
+            } else {
+                seenFolders[folder.name] = folder
+            }
+        }
+        for bookmark in bookmarks where bookmark.folderID.map({ folderRemap[$0] != nil }) == true {
+            bookmark.folderID = bookmark.folderID.flatMap { folderRemap[$0] }
+        }
+        var seen = Set<String>()
+        for bookmark in bookmarks.sorted(by: { older($0.createdAt, $0.id, $1.createdAt, $1.id) }) {
+            // 같은 주소는 하나만(새 북마크 추가 때 `bookmark(for:)`와 같은 기준).
+            let key = Self.normalized(bookmark.urlString)
+            if !seen.insert(key).inserted { context.delete(bookmark); removed += 1 }
+        }
+        var seenShortcuts = Set<String>()
+        for shortcut in shortcuts.sorted(by: { older($0.createdAt, $0.id, $1.createdAt, $1.id) }) {
+            if !seenShortcuts.insert(Self.normalized(shortcut.urlString)).inserted { context.delete(shortcut); removed += 1 }
+        }
+        guard removed > 0 || !folderRemap.isEmpty else { return }
+        save()
+        reload()
     }
 
     private func reload() {
@@ -47,8 +108,12 @@ final class LibraryStore {
         Array(bookmarks.sorted { $0.createdAt > $1.createdAt }.prefix(8))
     }
 
+    /// 폴더 안 북마크. 최상위(nil)에는 없는 폴더를 가리키는 북마크도 넣는다
+    /// (iCloud에서 폴더가 먼저 지워지거나 중복 정리된 뒤 북마크가 늦게 오면 어디에도 안 보이게 되므로).
     func bookmarks(in folderID: UUID?) -> [Bookmark] {
-        bookmarks.filter { $0.folderID == folderID }
+        guard folderID == nil else { return bookmarks.filter { $0.folderID == folderID } }
+        let folderIDs = Set(folders.map(\.id))
+        return bookmarks.filter { $0.folderID == nil || !folderIDs.contains($0.folderID!) }
     }
 
     func bookmark(for url: URL?) -> Bookmark? {
@@ -234,23 +299,41 @@ final class LibraryStore {
     }
 
     /// 브라우저 공통 HTML 북마크 파일을 가져온다. 가져온 개수를 돌려준다.
+    /// 브라우저 공통 HTML 북마크 파일 가져오기. 수천 개를 넣어도 한 번만 저장·다시 읽는다
+    /// (예전엔 북마크마다 저장하고 목록 전체를 다시 읽어서 수천 개면 몇 분 걸렸다, 12/1 리뷰).
     func importHTML(_ html: String) -> Int {
         let parsed = BookmarkHTML.parse(html)
-        var folderIDs: [String: UUID] = [:]
+        guard let context else { return 0 }
+        var known = Set(bookmarks.map { Self.normalized($0.urlString) })
+        var folderIDs: [String: UUID] = Dictionary(folders.map { ($0.name, $0.id) }, uniquingKeysWith: { first, _ in first })
+        var nextFolderOrder = (folders.map(\.order).max() ?? 0) + 1
+        var nextOrder = (bookmarks.map(\.order).max() ?? 0) + 1
         var count = 0
         for item in parsed {
-            guard let url = URL(string: item.url), bookmark(for: url) == nil else { continue }
+            guard let url = URL(string: item.url), known.insert(Self.normalized(url)).inserted else { continue }
             var folderID: UUID?
             if let name = item.folder {
-                if let id = folderIDs[name] ?? folders.first(where: { $0.name == name })?.id {
+                if let id = folderIDs[name] {
                     folderID = id
                 } else {
-                    folderID = addFolder(name: name).id
+                    let folder = BookmarkFolder(name: name)
+                    folder.order = nextFolderOrder
+                    nextFolderOrder += 1
+                    context.insert(folder)
+                    folderIDs[name] = folder.id
+                    folderID = folder.id
                 }
-                folderIDs[name] = folderID
             }
-            addBookmark(title: item.title, url: url, folderID: folderID)
+            let bookmark = Bookmark(title: item.title.isEmpty ? (url.host() ?? url.absoluteString) : item.title,
+                                    urlString: url.absoluteString, folderID: folderID, isFavorite: false)
+            bookmark.order = nextOrder
+            nextOrder += 1
+            context.insert(bookmark)
             count += 1
+        }
+        if count > 0 {
+            save()
+            reload()
         }
         return count
     }

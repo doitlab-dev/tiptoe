@@ -20,6 +20,7 @@ struct TiptoeApp: App {
         // 웹페이지 소리를 미디어 재생으로 취급: 무음 스위치와 상관없이 나오고, 앱을 내려도 이어진다.
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
         DownloadDiagnostics.removeLeftovers()
+        DownloadManager.removePrivatePDFLeftovers()
         // 차단 목록 준비는 창을 기다리지 않고 바로 시작한다(웹뷰가 아니라 규칙 저장소만 쓰므로 창 전에 해도 안전).
         // 처음 설치 때 컴파일(광고 목록 약 3초)이 창이 뜬 뒤에야 시작돼 차단이 늦게 붙었다(12/3 사용자).
         Task { @MainActor in await ContentBlocker.shared.prepare() }
@@ -67,6 +68,7 @@ struct TiptoeApp: App {
                 store = created
                 DownloadManager.shared.store = created
                 BackgroundPlayback.shared.start(store: created)
+                SettingsSync.start()
             }
             // 기본 브라우저일 때 다른 앱에서 넘어온 링크는 새 탭으로 연다.
             .onOpenURL { url in
@@ -89,9 +91,17 @@ struct TiptoeApp: App {
             if phase == .active {
                 PrivacyCover.hide()
                 DefaultBrowserStatus.shared.refreshIfNeeded()
+                // 차단 목록 원격 갱신: 하루 한 번까지(설정에서 끌 수 있음).
+                Task { await ContentBlocker.shared.checkForUpdates() }
             } else {
                 // 시크릿 탭(또는 탭 화면의 시크릿 목록)을 보고 있었다면 앱 전환 화면에 내용이 남지 않게 가린다.
-                if store?.isShowingPrivateContent == true || store?.selectedTab?.isPrivate == true { PrivacyCover.show() }
+                // 앱 전체 잠금이면 늘 가린다.
+                // 잠금 화면이 이미 떠 있으면(Face ID 확인 중 등) 가림막을 덮지 않는다.
+                if !AppLockWindow.isShowing, !AppLock.shared.isAuthenticating,
+                   store?.isShowingPrivateContent == true || store?.selectedTab?.isPrivate == true || AppLock.shared.mode == .whole {
+                    PrivacyCover.show()
+                }
+                if phase == .background { AppLock.shared.appDidEnterBackground() }
                 // 다시 켰을 때 탭 화면에 최신 화면이 보이게 지금 탭을 찍어 둔다.
                 if let tab = store?.selectedTab, oldPhase == .active, phase == .inactive { Task { await tab.captureSnapshot() } }
                 store?.saveNow(full: true)

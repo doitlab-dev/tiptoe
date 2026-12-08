@@ -17,6 +17,9 @@ struct SettingsView: View {
     @AppStorage(SettingsKey.safeBrowsing) private var safeBrowsing = true
     @AppStorage(SettingsKey.backgroundPlayback) private var backgroundPlayback = true
     @AppStorage(SettingsKey.closePrivateTabsOnExit) private var closePrivateOnExit = false
+    @AppStorage(SettingsKey.iCloudSync) private var iCloudSync = false
+    /// 직접 입력한 검색엔진 이름을 바꾸면 일반 > 검색엔진 표시도 바로 바뀌게 구독만 한다.
+    @AppStorage(SettingsKey.customSearchName) private var customSearchName = ""
     @AppStorage(SettingsKey.staleTabThreshold) private var staleThreshold: StaleTabThreshold = .week
     @AppStorage(SettingsKey.newTabBehavior) private var newTabBehavior: NewTabBehavior = .startPage
     @AppStorage(SettingsKey.homepageKind) private var homepageKind: HomepageKind = .startPage
@@ -39,10 +42,14 @@ struct SettingsView: View {
                 }
 
                 Section("일반") {
-                    Picker(selection: $searchEngine) {
-                        ForEach(SearchEngine.allCases) { Text($0.name).tag($0) }
+                    NavigationLink {
+                        SearchEngineSettingsView()
                     } label: {
-                        Label("검색엔진", systemImage: "magnifyingglass")
+                        LabeledContent {
+                            Text(SearchEngine.current.name)
+                        } label: {
+                            Label("검색엔진", systemImage: "magnifyingglass")
+                        }
                     }
                     NavigationLink {
                         NewTabSettingsView()
@@ -115,7 +122,23 @@ struct SettingsView: View {
                     Toggle(isOn: $stripTracking) { Label("추적 파라미터 제거", systemImage: "link") }
                     Toggle(isOn: $httpsOnly) { Label("HTTPS 강제", systemImage: "lock") }
                     Toggle(isOn: $safeBrowsing) { Label("안전한 브라우징", systemImage: "exclamationmark.triangle") }
+                        .onChange(of: safeBrowsing) { BrowserTab.applySafeBrowsingToOpenTabs() }
                     Toggle(isOn: $closePrivateOnExit) { Label("시크릿 모드 나갈 때 탭 닫기", systemImage: "eye.slash") }
+                    if AppLock.isAvailable {
+                        Picker(selection: Binding(get: { AppLock.shared.mode },
+                                                  set: { new in Task { await AppLock.shared.changeMode(to: new) } })) {
+                            ForEach(AppLockMode.allCases) { Text($0.label).tag($0) }
+                        } label: {
+                            Label("앱 잠금 (\(AppLock.biometryName))", systemImage: "lock.shield")
+                        }
+                    } else {
+                        LabeledContent {
+                            Text("기기 암호가 필요해요")
+                        } label: {
+                            Label("앱 잠금", systemImage: "lock.shield")
+                        }
+                        .foregroundStyle(.secondary)
+                    }
                     NavigationLink {
                         SiteSettingsListView()
                     } label: {
@@ -134,6 +157,19 @@ struct SettingsView: View {
                     Text("개인정보 보호")
                 } footer: {
                     Text("Tiptoe는 사용 기록과 통계를 어디에도 보내지 않아요. 충돌 보고는 iOS 설정에서 허용한 경우에만 Apple을 통해 익명으로 전달돼요.")
+                }
+
+                Section {
+                    Toggle(isOn: $iCloudSync) { Label("iCloud 동기화", systemImage: "icloud") }
+                    if iCloudSync != AppDatabase.isSyncEnabledAtLaunch {
+                        Text("앱을 다시 켜면 적용돼요.")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                    }
+                } header: {
+                    Text("동기화")
+                } footer: {
+                    Text("북마크·바로가기·설정을 내 iCloud로 같은 Apple 계정의 기기끼리 맞춰요. 방문 기록과 열린 탭은 이 기기에만 남아요. Tiptoe나 두잇랩 서버를 거치지 않아요.")
                 }
 
                 Section("정보") {

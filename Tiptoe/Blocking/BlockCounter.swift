@@ -48,6 +48,6 @@ final class BlockCounter: NSObject, WKScriptMessageHandler {
         guard let webView = message.webView, let tab = tabs.object(forKey: webView),
               let string = message.body as? String, let host = URL(string: string)?.host(),
               ContentBlocker.shared.isBlockedHost(host) else { return }
-        tab.recordBlocked()
+        tab.recordBlocked(host: host)
     }
 }

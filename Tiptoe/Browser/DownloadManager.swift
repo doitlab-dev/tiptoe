@@ -307,6 +307,54 @@ final class DownloadManager: NSObject, WKDownloadDelegate {
         return stem.trimmingCharacters(in: .whitespaces) + suffix
     }
 
+    // MARK: - 페이지를 PDF로 저장
+
+    /// 시크릿 탭 PDF를 공유 시트로 내보내는 동안만 두는 곳. 앱이 그사이 꺼졌으면 다음 실행 때 지운다.
+    static var privatePDFFolder: URL { FileManager.default.temporaryDirectory.appending(path: "PrivatePDF", directoryHint: .isDirectory) }
+    static func removePrivatePDFLeftovers() { try? FileManager.default.removeItem(at: privatePDFFolder) }
+
+    /// 지금 페이지를 A4 여러 쪽 PDF로 만든다(인쇄와 같은 모양). 일반 탭은 다운로드 폴더에 저장하고 "열기" 알림,
+    /// 시크릿 탭은 기기에 남기지 않도록 공유 시트로만 내보낸 뒤 지운다.
+    func savePagePDF(from tab: BrowserTab) {
+        guard !tab.isShutDown, tab.hasWebView, let pageURL = tab.webView.url, pageURL.host() != nil else { return }
+        let paper = CGRect(x: 0, y: 0, width: 595.2, height: 841.8)  // A4 (pt)
+        let renderer = UIPrintPageRenderer()
+        renderer.addPrintFormatter(tab.webView.viewPrintFormatter(), startingAtPageAt: 0)
+        renderer.setValue(NSValue(cgRect: paper), forKey: "paperRect")
+        renderer.setValue(NSValue(cgRect: paper.insetBy(dx: 28, dy: 36)), forKey: "printableRect")
+        guard renderer.numberOfPages > 0 else { return }
+        let data = NSMutableData()
+        UIGraphicsBeginPDFContextToData(data, paper, nil)
+        renderer.prepare(forDrawingPages: NSRange(location: 0, length: renderer.numberOfPages))
+        for page in 0..<renderer.numberOfPages {
+            UIGraphicsBeginPDFPage()
+            renderer.drawPage(at: page, in: UIGraphicsGetPDFContextBounds())
+        }
+        UIGraphicsEndPDFContext()
+        #if DEBUG
+        NSLog("[PDF] pages=%d bytes=%d", renderer.numberOfPages, data.length)
+        #endif
+        guard data.length > 0 else { return }
+
+        let pageTitle = tab.webView.title ?? ""
+        let title = pageTitle.isEmpty ? (pageURL.host() ?? "page") : pageTitle
+        let name = Self.safeFilename(title + ".pdf")
+        if tab.isPrivate {
+            let folder = Self.privatePDFFolder.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = folder.appending(path: name)
+            guard (try? data.write(to: file, options: .atomic)) != nil else { return }
+            let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+            sheet.completionWithItemsHandler = { _, _, _, _ in try? FileManager.default.removeItem(at: folder) }
+            if !Presenter.present(sheet) { try? FileManager.default.removeItem(at: folder) }
+            return
+        }
+        try? FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
+        let file = Self.uniqueURL(for: name, in: Self.folder)
+        guard (try? data.write(to: file, options: .atomic)) != nil else { return }
+        store?.offerNotice("PDF로 저장했어요", actionTitle: "열기") { Self.preview(file) }
+    }
+
     /// 같은 이름이 있으면 "이름 (1).pdf"처럼 번호를 붙인다.
     private static func uniqueURL(for name: String, in folder: URL) -> URL {
         let base = (name as NSString).deletingPathExtension

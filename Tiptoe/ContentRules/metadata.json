@@ -6,10 +6,10 @@
     "hash": "55ad112a228d17d6"
   },
   "privacy": {
-    "version": "202611241144",
-    "rules": 56743,
+    "version": "202611241144+unbreak202612070000",
+    "rules": 56745,
     "skipped": 83,
-    "hash": "a696d740ad4bb7b7"
+    "hash": "28056e947d37ac8d"
   },
   "cookies": {
     "version": "",

@@ -16,7 +16,28 @@ struct AddressSuggestions: View {
 
     /// 입력값이 현재 주소 그대로면(편집 시작 직후) 검색어로 보지 않는다.
     private var isFreshQuery: Bool {
+        // 편집을 시작하면 주소창에 추적 파라미터를 뺀 주소를 넣으므로 그것과도 비교한다.
         !trimmed.isEmpty && trimmed != current.url?.absoluteString
+            && trimmed != current.url.map { TrackingParameters.shareable($0).absoluteString }
+    }
+    @State private var isScanning = false
+    /// 스캔한 글자. 시트가 다 닫힌 뒤에 처리한다(닫히는 중에 확인 창을 띄우면 안 뜬다).
+    @State private var scannedText: String?
+
+    private func handleScanned() {
+        guard let text = scannedText?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
+        scannedText = nil
+        // 주소면 바로 연다. 아니면(와이파이 암호·OTP·연락처 등) 검색엔진으로 보내기 전에 묻는다.
+        if let url = URL(string: text), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https", url.host() != nil {
+            onOpen(url)
+            return
+        }
+        Task {
+            let preview = text.count > 200 ? String(text.prefix(200)) + "…" : text
+            guard await Presenter.confirm(message: "QR 코드 내용:\n\(preview)\n\n\(SearchEngine.current.name)에서 검색할까요?", host: nil),
+                  let url = AddressResolver.resolve(text) else { return }
+            onOpen(url)
+        }
     }
 
     private var matchingTabs: [BrowserTab] {
@@ -58,6 +79,26 @@ struct AddressSuggestions: View {
                     }
                     .buttonStyle(.plain)
                     .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                }
+
+                if !isFreshQuery, QRScannerSheet.isAvailable {
+                    Button { isScanning = true } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "qrcode.viewfinder")
+                                .foregroundStyle(Color.tiptoeAccent)
+                                .frame(width: 30)
+                            Text("QR 코드 스캔")
+                            Spacer()
+                        }
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 54)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .sheet(isPresented: $isScanning, onDismiss: handleScanned) {
+                        QRScannerSheet { scannedText = $0 }
+                    }
                 }
 
                 if !matchingTabs.isEmpty {

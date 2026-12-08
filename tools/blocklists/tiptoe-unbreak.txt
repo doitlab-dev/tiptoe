@@ -1,0 +1,10 @@
+! Title: Tiptoe Unbreak
+! Version: 202612070000
+! 필터 목록의 일반 규칙이 사이트 자체 파일을 막아 사이트가 깨지는 경우의 예외(uBlock "Unbreak" 목록과 같은 역할).
+! 추적기 자체(googletagmanager.com 등)는 그대로 막고, 사이트가 직접 올린 파일만 허용한다.
+! 줄마다 이유를 적는다.
+
+! 티웨이항공: 사이트 자체 /js/app/gtm.js(gtmSearchAvailDataPush 등 사이트 함수)가 EasyPrivacy `/gtm.js`에 걸려
+! 항공편 검색 결과에서 함수 호출 오류 → 로딩 표시가 꺼지지 않음 (12/7 사용자 보고)
+@@||trinityairways.com/js/app/gtm.js
+@@||twayair.com/js/app/gtm.js

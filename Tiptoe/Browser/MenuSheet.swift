@@ -11,7 +11,10 @@ struct MenuSheet: View {
     let onShowSettings: () -> Void
     /// 사이트 보호 시트 (주소창에서 옮겨 옴: 2026-11-25, 바를 단순하게).
     let onShowSiteSheet: () -> Void
+    /// 흔적 지우기 (확인 후 시트를 닫고 실행).
+    let onEraseTrail: (TrailEraser.Scope) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var isConfirmingErase = false
     @Environment(LibraryStore.self) private var library
     @State private var contentHeight: CGFloat = 600
 
@@ -23,7 +26,7 @@ struct MenuSheet: View {
                     quickButton("앞으로", "chevron.right", enabled: tab.canGoForward) { tab.goForward() }
                     quickButton("새로고침", "arrow.clockwise", enabled: tab.url != nil) { tab.reload() }
                     if let url = tab.url {
-                        ShareLink(item: url) {
+                        ShareLink(item: TrackingParameters.shareable(url)) {
                             quickLabel("공유", "square.and.arrow.up")
                         }
                         .buttonStyle(.plain)
@@ -54,6 +57,9 @@ struct MenuSheet: View {
                     Divider().padding(.leading, 52)
                     row("페이지에서 찾기", "doc.text.magnifyingglass") { dismissThen { tab.showFindInPage() } }
                         .disabled(tab.url == nil)
+                    Divider().padding(.leading, 52)
+                    row("PDF로 저장", "doc.richtext") { dismissThen { DownloadManager.shared.savePagePDF(from: tab) } }
+                        .disabled(tab.url?.host() == nil)
                     Divider().padding(.leading, 52)
                     row(tab.requestsDesktopSite ? "모바일 사이트" : "데스크톱 사이트",
                         tab.requestsDesktopSite ? "iphone" : "desktopcomputer") {
@@ -112,6 +118,8 @@ struct MenuSheet: View {
                     }
                     row("새 시크릿 탭", "eye.slash") { dismissThen(onNewPrivateTab) }
                     Divider().padding(.leading, 52)
+                    row("흔적 지우기", "eraser") { isConfirmingErase = true }
+                    Divider().padding(.leading, 52)
                     row("설정", "gearshape") { dismissThen(onShowSettings) }
                 }
             }
@@ -121,6 +129,12 @@ struct MenuSheet: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
         }
         .background(Color(.systemGroupedBackground))
+        .confirmationDialog("흔적을 지울까요?", isPresented: $isConfirmingErase, titleVisibility: .visible) {
+            Button("탭과 데이터 모두 지우기", role: .destructive) { dismissThen { onEraseTrail(.everything) } }
+            Button("데이터만 지우기 (탭 유지)", role: .destructive) { dismissThen { onEraseTrail(.dataOnly) } }
+        } message: {
+            Text("방문 기록, 쿠키, 캐시를 지워요. 북마크와 바로가기는 남아요. 지킬 사이트로 정한 곳은 로그인이 유지돼요.")
+        }
         // 메뉴 전체(설정까지)가 한 번에 보이도록 내용 높이에 맞춘다.
         .presentationDetents([.height(contentHeight + 12)])
         .presentationDragIndicator(.visible)

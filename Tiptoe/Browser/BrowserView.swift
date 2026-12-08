@@ -5,6 +5,10 @@ struct BrowserView: View {
     let store: TabStore
     @State private var isShowingTabs = false
     @State private var showsPrivateTabs = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    /// iPad 넓은 화면의 왼쪽 탭 사이드바를 보이는지(기억).
+    @AppStorage("ipad.sidebarVisible") private var sidebarVisible = true
+    private var showsSidebar: Bool { sizeClass == .regular && sidebarVisible }
     @AppStorage(SettingsKey.appearance) private var appearance: Appearance = .system
 
     private var wantsDark: Bool {
@@ -13,25 +17,64 @@ struct BrowserView: View {
 
     private var appearanceKey: String { "\(wantsDark)-\(appearance.rawValue)" }
 
+    /// 잠금 화면을 보일지 정하는 값들이 바뀌면 다시 판단한다.
+    private var lockKey: String {
+        let lock = AppLock.shared
+        return "\(lock.mode.rawValue)|\(lock.isAppLocked)|\(lock.isPrivateUnlocked)|\(store.isShowingPrivateContent)|\(store.selectedTab?.isPrivate == true)"
+    }
+
     var body: some View {
-        ZStack {
-            if let tab = store.selectedTab {
-                // BrowserScreen은 탭이 바뀌어도 같은 화면을 유지한다(안의 웹뷰 틀도 유지 — 터치 중 교체 크래시 방지).
-                BrowserScreen(tab: tab, store: store) {
-                    showsPrivateTabs = tab.isPrivate
-                    Task {
-                        await tab.captureSnapshot()
-                        isShowingTabs = true
+        HStack(spacing: 0) {
+            // iPad 넓은 화면: 왼쪽 탭 사이드바(Arc·Zen식). 웹 화면은 그대로 두고 옆에 붙였다 뗀다.
+            if showsSidebar {
+                TabSidebar(store: store, showsPrivate: $showsPrivateTabs) {
+                    withAnimation(.snappy) { sidebarVisible = false }
+                }
+                .frame(width: 290)
+                .transition(.move(edge: .leading))
+                Divider().ignoresSafeArea()
+            }
+            ZStack {
+                if let tab = store.selectedTab {
+                    // BrowserScreen은 탭이 바뀌어도 같은 화면을 유지한다(안의 웹뷰 틀도 유지 — 터치 중 교체 크래시 방지).
+                    BrowserScreen(tab: tab, store: store) {
+                        if sizeClass == .regular {
+                            // iPad: 탭 버튼은 사이드바를 보이고 숨긴다.
+                            showsPrivateTabs = tab.isPrivate
+                            withAnimation(.snappy) { sidebarVisible.toggle() }
+                            return
+                        }
+                        showsPrivateTabs = tab.isPrivate
+                        Task {
+                            await tab.captureSnapshot()
+                            isShowingTabs = true
+                        }
                     }
                 }
             }
         }
+        .onChange(of: store.selectedTab?.isPrivate) { _, isPrivate in
+            if let isPrivate, showsSidebar { showsPrivateTabs = isPrivate }
+        }
         // 모양은 창 단위로 정한다. SwiftUI preferredColorScheme은 다크로 한 번 바뀐 뒤 nil(시스템)로
         // 돌려도 어두운 채로 남는 문제가 있어서 쓰지 않는다. 시크릿(탭 화면에서 시크릿 목록 포함)은 항상 어둡게.
         .onChange(of: appearanceKey, initial: true) { WindowAppearance.apply(wantsDark ? .dark : appearance.interfaceStyle) }
-        .onChange(of: wantsDark, initial: true) { _, dark in store.isShowingPrivateContent = dark }
+        // 시크릿 내용이 보이는 중: 시크릿 탭·탭 화면의 시크릿 목록·iPad 사이드바의 시크릿 목록(앱 잠금·앱 전환 가림막 기준).
+        .onChange(of: wantsDark || (showsSidebar && showsPrivateTabs), initial: true) { _, showing in store.isShowingPrivateContent = showing }
         .fullScreenCover(isPresented: $isShowingTabs) {
             TabSwitcherView(store: store, showsPrivate: $showsPrivateTabs)
+        }
+        // 앱 잠금(설정 > 개인정보): 별도 창으로 맨 위에(`AppLockWindow`). 웹뷰는 그대로 둔다.
+        .onChange(of: lockKey, initial: true) {
+            let lock = AppLock.shared
+            AppLockWindow.update(
+                show: lock.needsLock(showingPrivate: store.isShowingPrivateContent || store.selectedTab?.isPrivate == true),
+                isPrivateOnly: lock.mode == .privateOnly) {
+                    if let normal = store.tabs.last(where: { !$0.isPrivate }) { store.select(normal) } else { store.newTab() }
+                    isShowingTabs = false
+                    showsPrivateTabs = false
+                    store.isShowingPrivateContent = false
+                }
         }
         .task { await ContentBlocker.shared.prepare() }
         // 광고 목록이 붙는 즉시(나머지 목록을 기다리지 않고) 규칙 없이 열린 페이지를 다시 불러온다.
@@ -58,6 +101,7 @@ struct BrowserScreen: View {
 
     @AppStorage(SettingsKey.addressBarPosition) private var barPosition: AddressBarPosition = .bottom
     @AppStorage(SettingsKey.barScrollBehavior) private var barScroll: BarScrollBehavior = .hide
+    @Environment(LibraryStore.self) private var library
     @State private var addressText = ""
     @FocusState private var isEditingAddress: Bool
     @State private var isShowingMenu = false
@@ -91,6 +135,41 @@ struct BrowserScreen: View {
     /// 바 자체(보이기·숨기기)는 `barHidesSpace`로 바로 바뀐다.
     @State private var settledHidesSpace = false
     private var layoutHidesSpace: Bool { underBar ? barHidesSpace : settledHidesSpace }
+
+    /// 하드웨어 키보드 단축키(iPad). 보이지 않는 버튼에 붙여 둔다. ⌘를 누르고 있으면 iPadOS가 목록을 보여 준다.
+    private var keyboardShortcuts: some View {
+        let sameMode = store.tabs(isPrivate: tab.isPrivate)
+        return Group {
+            Button("새 탭") { store.newTab(isPrivate: tab.isPrivate) }.keyboardShortcut("t", modifiers: .command)
+            Button("새 시크릿 탭") { store.newTab(isPrivate: true) }.keyboardShortcut("n", modifiers: [.command, .shift])
+            Button("탭 닫기") { store.closeWithUndo([tab]) }.keyboardShortcut("w", modifiers: .command)
+            Button("주소 입력") { isEditingAddress = true }.keyboardShortcut("l", modifiers: .command)
+            Button("새로고침") { tab.reload() }.keyboardShortcut("r", modifiers: .command)
+            Button("뒤로") { tab.goBack() }.keyboardShortcut("[", modifiers: .command)
+            Button("앞으로") { tab.goForward() }.keyboardShortcut("]", modifiers: .command)
+            Button("페이지에서 찾기") { tab.showFindInPage() }.keyboardShortcut("f", modifiers: .command)
+            Button("다음 탭") { if let next = store.adjacentTab(to: tab, offset: 1) { store.select(next) } }
+                .keyboardShortcut(.tab, modifiers: .control)
+            Button("이전 탭") { if let prev = store.adjacentTab(to: tab, offset: -1) { store.select(prev) } }
+                .keyboardShortcut(.tab, modifiers: [.control, .shift])
+            Button("닫은 탭 다시 열기") {
+                // 떠 있는 안내가 "실행 취소"(닫은 탭)일 때만. PDF·새 탭 안내의 "열기·보기"는 누르지 않는다.
+                if store.undoOffer?.actionTitle == TabStore.UndoOffer.undoTitle { store.performUndo() }
+            }
+            .keyboardShortcut("t", modifiers: [.command, .shift])
+            ForEach(1...9, id: \.self) { number in
+                Button("\(number)번째 탭") {
+                    // ⌘9는 마지막 탭(사파리와 같게).
+                    let target = number == 9 ? sameMode.last : (sameMode.indices.contains(number - 1) ? sameMode[number - 1] : nil)
+                    if let target { store.select(target) }
+                }
+                .keyboardShortcut(KeyEquivalent(Character("\(number)")), modifiers: .command)
+            }
+        }
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .accessibilityHidden(true)
+    }
 
     /// 바가 숨고 카드도 없을 때만 바 자리를 비운다.
     private var barHidesSpace: Bool {
@@ -130,6 +209,7 @@ struct BrowserScreen: View {
         }
         // 상태바·바 뒤 영역은 사이트 대표 색으로 채운다.
         .background(Color(uiColor: tab.pageColor ?? .systemBackground).ignoresSafeArea())
+        .background { keyboardShortcuts }
         .safeAreaInset(edge: barPosition == .bottom ? .bottom : .top, spacing: 0) {
             VStack(spacing: 10) {
                 if barPosition == .bottom { cards }
@@ -174,7 +254,8 @@ struct BrowserScreen: View {
             if !isEditingAddress { addressText = newURL?.displayHost ?? "" }
         }
         .onChange(of: isEditingAddress) { _, editing in
-            addressText = editing ? (tab.url?.absoluteString ?? "") : (tab.url?.displayHost ?? "")
+            // 편집할 때 보이는 주소도 추적 파라미터를 뺀 것(여기서 복사해 가는 경우가 많다).
+            addressText = editing ? (tab.url.map { TrackingParameters.shareable($0).absoluteString } ?? "") : (tab.url?.displayHost ?? "")
         }
         .onAppear {
             addressText = tab.url?.displayHost ?? ""
@@ -193,7 +274,7 @@ struct BrowserScreen: View {
             case "site": isShowingSiteSheet = true
             case "settings": isShowingSettings = true
             case "library": libraryRequest = .bookmarks
-            case "data", "privacy", "licenses", "about", "newtabsettings", "homepage": debugPage = DebugPage(id: screen)
+            case "data", "privacy", "licenses", "about", "newtabsettings", "homepage", "search": debugPage = DebugPage(id: screen)
             case "address":
                 isEditingAddress = true
                 try? await Task.sleep(for: .milliseconds(400))
@@ -254,7 +335,14 @@ struct BrowserScreen: View {
                 onShowLibrary: { libraryRequest = .bookmarks },
                 onShowDownloads: { isShowingDownloads = true },
                 onShowSettings: { isShowingSettings = true },
-                onShowSiteSheet: { isShowingSiteSheet = true }
+                onShowSiteSheet: { isShowingSiteSheet = true },
+                onEraseTrail: { scope in
+                    isEditingAddress = false
+                    Task {
+                        await TrailEraser.erase(scope, tabs: store, library: library)
+                        store.offerNotice("흔적을 지웠어요")
+                    }
+                }
             )
         }
         .sheet(isPresented: $isShowingSiteSheet) {
@@ -275,6 +363,7 @@ struct BrowserScreen: View {
                 case "licenses": LicensesView()
                 case "newtabsettings": NewTabSettingsView()
                 case "homepage": HomepageSettingsView(currentURL: tab.url)
+                case "search": SearchEngineSettingsView()
                 default: AboutTiptoeView(version: "0.1.0 (1)")
                 }
             }

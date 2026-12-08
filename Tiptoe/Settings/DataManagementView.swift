@@ -73,6 +73,22 @@ struct DataManagementView: View {
                 }
             }
 
+            let kept = SiteSettings.shared.keptOnErase.sorted()
+            if !kept.isEmpty {
+                Section {
+                    ForEach(kept, id: \.self) { host in
+                        Text(host)
+                            .swipeActions {
+                                Button("빼기", role: .destructive) { SiteSettings.shared.setKeptOnErase(false, for: host) }
+                            }
+                    }
+                } header: {
+                    Text("흔적 지우기에서 지킬 사이트")
+                } footer: {
+                    Text("메뉴 > 흔적 지우기를 해도 이 사이트들의 로그인은 남아요. 사이트 보호 화면에서 추가할 수 있어요.")
+                }
+            }
+
             if !siteRecords.isEmpty {
                 Section("사이트별 데이터") {
                     ForEach(siteRecords, id: \.displayName) { record in
