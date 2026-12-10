@@ -74,7 +74,7 @@ final class BrowserTab: NSObject, Identifiable {
     /// 페이지가 다른 앱을 열려고 할 때 확인을 기다리는 주소.
     var pendingAppURL: URL?
     /// 앱 열기를 요청한 사이트 (카드가 떠 있는 동안 페이지가 바뀌어도 이 사이트만 허용 목록에 넣는다).
-    @ObservationIgnored private var pendingAppOrigin: String?
+    @ObservationIgnored private(set) var pendingAppOrigin: String?
     /// 데스크톱 사이트 요청 여부.
     private(set) var requestsDesktopSite = false
     /// 요소 숨기기 모드: nil이면 꺼짐. 켜져 있고 selection이 nil이면 아직 고르지 않음.
@@ -117,6 +117,8 @@ final class BrowserTab: NSObject, Identifiable {
     private var lastBarToggle = Date.distantPast
     /// 안쪽 영역 스크롤이 멈추기를 기다리는 중 (`innerScrolled`).
     @ObservationIgnored private var innerScrollEnd: Task<Void, Never>?
+    /// 마지막으로 commit한 페이지의 호스트(사이트가 바뀌었는지 볼 때).
+    @ObservationIgnored private var lastCommittedHost: String?
     #if DEBUG
     @ObservationIgnored private var debugPulled = false
     #endif
@@ -420,7 +422,54 @@ final class BrowserTab: NSObject, Identifiable {
         if url != nil { webView.reload() }
     }
 
-    /// 유리 바가 덮는 만큼 페이지에 여백을 준다 (페이지 끝과 사이트의 고정 메뉴가 바 위에 오도록).
+    /// iOS 26+: WebKit 공개 API `obscuredContentInsets`(Safari와 같은 방식)를 쓴다.
+    static var usesObscuredInsets: Bool {
+        if #available(iOS 26.0, *) { return true }
+        return false
+    }
+
+    /// iOS 26+: 바가 덮는 영역을 WebKit에 알린다. 레이아웃 뷰포트가 그만큼 줄어 사이트의 고정·sticky 요소
+    /// (하단 메뉴, 떠 있는 상담·위로가기 버튼, 100vh 전체 화면 페이지의 아래쪽)가 바 위에 그려지고,
+    /// 스크롤되는 내용은 그대로 유리 바 뒤로 비친다. 고정 메뉴를 짐작해 웹뷰 크기를 바꾸던 방식(겹침·깜빡임)을 대신한다.
+    func setObscuredInset(_ value: CGFloat, atTop: Bool) {
+        guard #available(iOS 26.0, *) else { return }
+        var inset = UIEdgeInsets.zero
+        if atTop { inset.top = value } else { inset.bottom = value }
+        obscuredInset = inset
+        applyObscuredInset()
+    }
+
+    /// iOS 26+: 페이지 맨 위에 보이는 색으로 페이지 바깥 바탕을 칠한다. 웹뷰가 상태바 밑까지 깔려 있어
+    /// 맨 위에서는 상태바 뒤가 이 색으로 보인다(머리글이 흰색인데 페이지 바탕이 회색이면 띠가 생기던 것, 12/8).
+    func setTopColor(_ color: UIColor) {
+        guard Self.usesObscuredInsets, hasWebView else { return }
+        webView.underPageBackgroundColor = color
+    }
+
+    /// 마지막으로 정한 바 자리. 웹뷰가 화면에 붙기 전(크기 0)에 넣은 값은 적용되지 않아, 붙은 뒤·페이지를 열 때 다시 넣는다.
+    @ObservationIgnored private var obscuredInset: UIEdgeInsets?
+
+    func applyObscuredInset() {
+        guard #available(iOS 26.0, *), let inset = obscuredInset, hasWebView else { return }
+        let scrollView = webView.scrollView
+        if scrollView.contentInset != .zero { scrollView.contentInset = .zero; scrollView.verticalScrollIndicatorInsets = .zero }
+        guard let window = webView.window, webView.frame.height > 0 else { return }
+        // 웹뷰는 화면 위아래 끝(상태바·홈 인디케이터)까지 깔려 있으므로 그 안전 영역도 덮인 곳에 넣는다.
+        // 위쪽을 덮인 곳으로 알리면 WebKit이 사이트의 상단 고정 머리글 색을 상태바 뒤까지 늘려 그린다(Safari처럼).
+        // 웹뷰가 실제로 안전 영역에 걸친 만큼만 더한다(키보드가 올라와 웹뷰가 키보드 위에서 끝나면 홈 인디케이터 몫은 없다).
+        let frame = webView.convert(webView.bounds, to: window)
+        let safe = window.safeAreaInsets
+        var covered = inset
+        covered.top += max(0, min(safe.top, safe.top - frame.minY))
+        covered.bottom += max(0, min(safe.bottom, frame.maxY - (window.bounds.height - safe.bottom)))
+        if webView.obscuredContentInsets == covered { return }
+        webView.obscuredContentInsets = covered
+        #if DEBUG
+        NSLog("[Obscured] %@ bottom=%.0f safe=%.0f frame=%.0f", url?.host() ?? "-", covered.bottom, window.safeAreaInsets.bottom, webView.frame.height)
+        #endif
+    }
+
+    /// 유리 바가 덮는 만큼 페이지에 여백을 준다 (페이지 끝과 사이트의 고정 메뉴가 바 위에 오도록). iOS 26 미만.
     func setBarInset(_ value: CGFloat, atTop: Bool) {
         let scrollView = webView.scrollView
         var inset = UIEdgeInsets.zero
@@ -797,6 +846,7 @@ extension BrowserTab: WKNavigationDelegate {
         #endif
         if isPicking { isPicking = false; pickSelection = nil }
         if hasPlayingVideo { hasPlayingVideo = false }
+        applyObscuredInset()
         // 사이트별 확대: 이 사이트에 기억해 둔 크기로(없으면 100%).
         if let host = webView.url?.host() {
             let zoom = CGFloat(SiteSettings.shared.pageZoom(for: host, isPrivate: isPrivate))
@@ -812,17 +862,24 @@ extension BrowserTab: WKNavigationDelegate {
         pendingBlocked = 0
         snapshotTask?.cancel()
         hasCommitted = true
-        // 관성 스크롤 중에 페이지가 바뀌면 끝 알림이 오지 않아 "스크롤 중"에 멈출 수 있다.
-        scrollingEnded()
+        // 관성 스크롤 중에 페이지가 바뀌면 끝 알림이 오지 않아 "스크롤 중"에 멈출 수 있다: 새 페이지에서는 스크롤 상태를 초기화한다.
+        innerScrollEnd?.cancel()
+        innerScrollEnd = nil
+        if isUserScrolling { isUserScrolling = false }
+        applyPendingFixedBars()
         upgradedFromHTTP = nil
         if httpsFailedURL != nil { httpsFailedURL = nil }
-        let previousHost = url?.host()
         syncState()
-        if url?.host() != previousHost {
+        // 주소(url)는 KVO로 commit 전에 이미 바뀌어 있어서, 마지막으로 commit한 사이트와 비교한다(12/8 리뷰).
+        let committedHost = url?.host()
+        if committedHost != lastCommittedHost {
+            lastCommittedHost = committedHost
             hasFixedTopBar = false
             hasFixedBottomBar = false
             favicon = FaviconLoader.shared.cachedIcon(for: url, isPrivate: isPrivate)
         }
+        // iOS 26+: 이전 페이지 맨 위 색을 다음 페이지에 남기지 않는다(같은 사이트 안에서도, 새 페이지가 다시 알려 준다).
+        if Self.usesObscuredInsets { webView.underPageBackgroundColor = nil }
         if isBarCollapsed { isBarCollapsed = false }
         if isPrivate { applyPrivateHiddenElements() }
         markStateChanged()
@@ -989,7 +1046,9 @@ extension BrowserTab: WKNavigationDelegate {
         // 실패한 주소가 https로 바꿔 보낸 바로 그 사이트일 때만 묻는다(다른 이동의 실패로 잘못 뜨지 않게).
         let failedHost = ((error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL)?.host()
         if code == NSURLErrorCancelled { return }
-        if let original = upgradedFromHTTP, failedHost == nil || failedHost == original.host() {
+        // WebKit 102(정책 변경으로 중단): 우리가 주소를 고쳐 다시 보내거나 다운로드로 바뀐 경우라 실패가 아니다(12/8 리뷰).
+        if (error as NSError).domain == "WebKitErrorDomain", code == 102 { return }
+        if let original = upgradedFromHTTP, let failedHost, failedHost == original.host() {
             upgradedFromHTTP = nil
             httpsFailedURL = original
         }

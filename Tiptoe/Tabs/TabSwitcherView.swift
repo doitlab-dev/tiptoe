@@ -115,7 +115,8 @@ struct TabSwitcherView: View {
                 .padding(.horizontal, 16)
                 .frame(height: 40)
                 .tiptoeGlass(in: Capsule())
-                .disabled(visibleTabs.isEmpty)
+                // 빈 시크릿 목록을 보고 있어도 원래 보던 탭으로 돌아갈 수 있게(보던 탭이 있으면 켬).
+                .disabled(store.selectedTab == nil)
         }
         .padding(.leading, 20)
         .padding(.trailing, 16)
@@ -136,7 +137,7 @@ struct TabSwitcherView: View {
             ScrollView {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 16) {
                     ForEach(cardTabs) { tab in
-                        TabCard(tab: tab, isSelected: tab.id == store.selectedID) { open(tab) } onClose: { closeTab(tab) }
+                        TabCard(tab: tab, isSelected: tab.id == store.selectedID) { open(tab) } onClose: { if swipeGate.allowsTap { closeTab(tab) } }
                             .swipeToRevealClose(id: tab.id, openID: $swipedTabID, gate: swipeGate,
                                                 revealHeight: TabCard.thumbnailHeight) { closeTab(tab) }
                             .transition(.scale(scale: 0.85).combined(with: .opacity))
@@ -341,7 +342,7 @@ struct TabSwitcherView: View {
                                showsGroupAction: !tab.isPrivate && !store.groups.isEmpty,
                                onClose: { closeTab(tab) }, gate: swipeGate) { close in
                     TabRow(tab: tab, isSelected: tab.id == store.selectedID, showsDivider: tab.id != tabs.first?.id,
-                           onOpen: { open(tab) }, onClose: close)
+                           onOpen: { open(tab) }, onClose: { if swipeGate.allowsTap { close() } })
                 } groupPicker: { close in
                     groupPicker(for: tab, close: close)
                 }
@@ -388,7 +389,10 @@ struct TabSwitcherView: View {
             mergeTimer?.cancel()
             mergeTargetID = nil
             // 끌고 있는 탭 자신 위, 시크릿 탭(그룹 없음)에서는 묶지 않는다.
-            guard tab.id != draggingTabID, !tab.isPrivate else {
+            // 이미 같은 그룹이면 묶을 게 없으니 순서 바꾸기만 한다(12/8 리뷰: 같은 그룹인데 "그룹에 넣기"가 뜨고 맨 끝으로 튕김).
+            let dragged = draggingTabID.flatMap { id in store.tabs.first { $0.id == id } }
+            let sameGroup = dragged != nil && tab.groupID != nil && dragged?.groupID == tab.groupID
+            guard tab.id != draggingTabID, !tab.isPrivate, !sameGroup else {
                 hoverTabID = nil
                 return
             }

@@ -25,6 +25,7 @@ struct LibraryView: View {
     @State private var folderName = ""
     @State private var isImporting = false
     @State private var isExporting = false
+    @State private var exportDocument = HTMLFile(text: "")
     @State private var importResult: Int?
     @State private var isConfirmingClear = false
 
@@ -87,7 +88,7 @@ struct LibraryView: View {
                     importResult = library.importHTML(html)
                 }
             }
-            .fileExporter(isPresented: $isExporting, document: HTMLFile(text: library.exportHTML()),
+            .fileExporter(isPresented: $isExporting, document: exportDocument,
                           contentType: .html, defaultFilename: "Tiptoe 북마크") { _ in }
             .alert("북마크 가져오기", isPresented: Binding(get: { importResult != nil }, set: { if !$0 { importResult = nil } })) {
                 Button("확인") {}
@@ -141,7 +142,11 @@ struct LibraryView: View {
 
         SwiftUI.Section {
             Button("HTML 파일에서 가져오기", systemImage: "square.and.arrow.down") { isImporting = true }
-            Button("HTML 파일로 내보내기", systemImage: "square.and.arrow.up") { isExporting = true }
+            Button("HTML 파일로 내보내기", systemImage: "square.and.arrow.up") {
+                // 누를 때만 만든다(예전엔 화면을 다시 그릴 때마다 전체 북마크 HTML을 만들어 버벅였다).
+                exportDocument = HTMLFile(text: library.exportHTML())
+                isExporting = true
+            }
                 .disabled(library.bookmarks.isEmpty)
         } footer: {
             Text("다른 브라우저와 주고받을 수 있는 공통 북마크 파일 형식이에요.")

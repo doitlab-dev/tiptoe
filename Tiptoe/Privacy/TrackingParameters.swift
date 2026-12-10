@@ -18,7 +18,7 @@ enum TrackingParameters {
         "youtube.com": ["si", "feature", "pp"],
         "youtu.be": ["si", "feature"],
         "spotify.com": ["si", "context"],
-        "instagram.com": ["igsh", "igshid", "img_index"],
+        "instagram.com": ["igsh", "igshid"],  // img_index는 슬라이드 번호라 남긴다
         "threads.net": ["igshid", "xmt"],
         "x.com": ["s", "t", "ref_src", "ref_url"],
         "twitter.com": ["s", "t", "ref_src", "ref_url"],
@@ -31,8 +31,9 @@ enum TrackingParameters {
 
     /// 지울 게 있으면 정리한 주소, 없으면 nil.
     static func clean(_ url: URL) -> URL? {
+        // 인코딩된 그대로 다룬다(디코딩했다 다시 넣으면 %2B가 +로 바뀌어 공백으로 읽히는 등 값이 깨졌다, 12/8 리뷰).
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let items = components.queryItems, !items.isEmpty else { return nil }
+              let items = components.percentEncodedQueryItems, !items.isEmpty else { return nil }
         let host = (url.host() ?? "").lowercased()
         let siteNames = perSite.first { host == $0.key || host.hasSuffix("." + $0.key) }?.value ?? []
 
@@ -43,7 +44,7 @@ enum TrackingParameters {
             return !prefixes.contains { lower.hasPrefix($0) }
         }
         guard kept.count != items.count else { return nil }
-        components.queryItems = kept.isEmpty ? nil : kept
+        components.percentEncodedQueryItems = kept.isEmpty ? nil : kept
         return components.url
     }
 
@@ -51,6 +52,10 @@ enum TrackingParameters {
     /// (유튜브 si, 쿠팡 등) 이동할 때만 지워서는 공유 링크에 남는다. 설정이 꺼져 있으면 그대로.
     static func shareable(_ url: URL) -> URL {
         guard SettingsKey.bool(SettingsKey.stripTrackingParameters) else { return url }
-        return clean(url) ?? url
+        // 이동할 때처럼 추적용 중간 주소·AMP 주소도 원래 주소로 바꾼 뒤 지운다.
+        var result = url
+        if let inner = LinkUnwrapper.unwrap(result) { result = inner }
+        if let original = LinkUnwrapper.deAMP(result) { result = original }
+        return clean(result) ?? result
     }
 }

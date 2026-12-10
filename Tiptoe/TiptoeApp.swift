@@ -61,9 +61,11 @@ struct TiptoeApp: App {
                 }
                 guard store == nil else { return }
                 let created = TabStore(persistence: container.map(TabPersistence.init))
-                for url in pendingURLs { created.newTab(url: url, exact: true) }
+                let opened = pendingURLs
+                for url in opened { created.newTab(url: url, exact: true) }
                 pendingURLs.removeAll()
-                OpenedFiles.removeUnused(keeping: created.tabs.compactMap(\.url))
+                // 방금 연 탭은 주소가 아직 비어 있을 수 있으니(웹뷰가 불러오는 중) 넘겨받은 파일도 남긴다.
+                OpenedFiles.removeUnused(keeping: created.tabs.compactMap(\.url) + opened)
                 TabSnapshots.removeUnused(keeping: Set(created.tabs.filter { !$0.isPrivate }.map(\.id)))
                 store = created
                 DownloadManager.shared.store = created
@@ -90,6 +92,8 @@ struct TiptoeApp: App {
         .onChange(of: scenePhase) { oldPhase, phase in
             if phase == .active {
                 PrivacyCover.hide()
+                // 잠금 화면이 배경에서 떠 있었으면 그때 시도한 인증은 실패했으므로, 돌아왔을 때 다시 묻는다.
+                Task { await AppLock.shared.appDidBecomeActive() }
                 DefaultBrowserStatus.shared.refreshIfNeeded()
                 // 차단 목록 원격 갱신: 하루 한 번까지(설정에서 끌 수 있음).
                 Task { await ContentBlocker.shared.checkForUpdates() }

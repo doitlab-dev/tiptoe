@@ -73,16 +73,19 @@ final class SiteSettings {
     }
 
     func setProtection(_ on: Bool, for host: String, isPrivate: Bool = false) {
+        let host = host.lowercased()
         if isPrivate { privateOverrides[Keys.protectionOff, default: [:]][host] = on; return }
         update(&protectionOff, host, off: !on, key: Keys.protectionOff)
     }
 
     func setJavaScript(_ on: Bool, for host: String, isPrivate: Bool = false) {
+        let host = host.lowercased()
         if isPrivate { privateOverrides[Keys.javaScriptOff, default: [:]][host] = on; return }
         update(&javaScriptOff, host, off: !on, key: Keys.javaScriptOff)
     }
 
     func setCookieBannerHiding(_ on: Bool, for host: String, isPrivate: Bool = false) {
+        let host = host.lowercased()
         if isPrivate { privateOverrides[Keys.cookieBannerHidingOff, default: [:]][host] = on; return }
         update(&cookieBannerHidingOff, host, off: !on, key: Keys.cookieBannerHidingOff)
     }
@@ -93,11 +96,13 @@ final class SiteSettings {
     private var privateZoom: [String: Double] = [:]
 
     func pageZoom(for host: String, isPrivate: Bool) -> Double {
+        let host = host.lowercased()
         if isPrivate, let zoom = privateZoom[host] { return zoom }
         return (UserDefaults.standard.dictionary(forKey: Keys.pageZoom)?[host] as? Double) ?? 1.0
     }
 
     func setPageZoom(_ zoom: Double, for host: String, isPrivate: Bool) {
+        let host = host.lowercased()
         if isPrivate { privateZoom[host] = zoom; return }
         var all = UserDefaults.standard.dictionary(forKey: Keys.pageZoom) ?? [:]
         all[host] = abs(zoom - 1.0) < 0.01 ? nil : zoom
@@ -120,6 +125,7 @@ final class SiteSettings {
     }
 
     private func value(_ key: String, _ off: Set<String>, _ host: String, _ isPrivate: Bool) -> Bool {
+        let host = host.lowercased()
         if isPrivate, let override = privateOverrides[key]?[host] { return override }
         return !off.contains(host)
     }

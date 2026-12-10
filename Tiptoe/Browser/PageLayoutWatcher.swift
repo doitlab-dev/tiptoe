@@ -37,8 +37,25 @@ final class PageLayoutWatcher: NSObject, WKScriptMessageHandler {
         const se = document.scrollingElement || document.documentElement;
         return se.scrollHeight > innerHeight + (wasAppLike ? 140 : 8);
       };
+      // 페이지 맨 위에 보이는 바탕색(투명이면 조상으로 올라가며). 상태바 뒤를 이 색으로 채운다(iOS 26+).
+      const topColor = () => {
+        for (let n = document.elementFromPoint(innerWidth / 2, 2); n; n = n.parentElement) {
+          const c = getComputedStyle(n).backgroundColor;
+          const m = c && c.startsWith('rgb') ? c.slice(c.indexOf('(') + 1, c.indexOf(')')).split(',').map((v) => parseFloat(v)) : null;
+          if (m && m.length >= 3 && (m.length < 4 || m[3] > 0.9)) { return [m[0], m[1], m[2]]; }
+        }
+        return null;
+      };
+      let lastColor = '';
+      const reportColor = () => {
+        if (!document.body || scrollY > 4) { return; }
+        const c = topColor();
+        const key = c ? c.join(',') : '';
+        if (c && key !== lastColor) { lastColor = key; window.webkit.messageHandlers.\(handlerName).postMessage({ type: 'topColor', rgb: c }); }
+      };
       const check = () => {
         if (!document.body) { return; }
+        reportColor();
         const appLike = !selfScrolls();
         wasAppLike = appLike;
         const state = { type: 'layout', top: appLike || fixedAt(4), bottom: appLike || fixedAt(innerHeight - 4) };
@@ -85,6 +102,10 @@ final class PageLayoutWatcher: NSObject, WKScriptMessageHandler {
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let webView = message.webView, let tab = tabs.object(forKey: webView),
               let body = message.body as? [String: Any] else { return }
+        if body["type"] as? String == "topColor", let rgb = body["rgb"] as? [Double], rgb.count == 3 {
+            tab.setTopColor(UIColor(red: rgb[0] / 255, green: rgb[1] / 255, blue: rgb[2] / 255, alpha: 1))
+            return
+        }
         if body["type"] as? String == "innerScroll" {
             tab.innerScrolled(delta: body["delta"] as? Double ?? 0,
                               atTop: body["atTop"] as? Bool ?? false,

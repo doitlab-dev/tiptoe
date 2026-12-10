@@ -18,6 +18,10 @@ struct SettingsView: View {
     @AppStorage(SettingsKey.backgroundPlayback) private var backgroundPlayback = true
     @AppStorage(SettingsKey.closePrivateTabsOnExit) private var closePrivateOnExit = false
     @AppStorage(SettingsKey.iCloudSync) private var iCloudSync = false
+    // 콘텐츠 차단 "켜짐/꺼짐" 표시가 바로 바뀌게 구독만 한다.
+    @AppStorage(SettingsKey.blockAds) private var blockAds = true
+    @AppStorage(SettingsKey.blockTrackers) private var blockTrackers = true
+    @AppStorage(SettingsKey.hideCookieBanners) private var hideCookieBanners = true
     /// 직접 입력한 검색엔진 이름을 바꾸면 일반 > 검색엔진 표시도 바로 바뀌게 구독만 한다.
     @AppStorage(SettingsKey.customSearchName) private var customSearchName = ""
     @AppStorage(SettingsKey.staleTabThreshold) private var staleThreshold: StaleTabThreshold = .week
@@ -114,7 +118,7 @@ struct SettingsView: View {
                         ContentBlockingSettingsView()
                     } label: {
                         LabeledContent {
-                            Text(ContentBlocker.Kind.allCases.contains(where: \.isEnabled) ? "켜짐" : "꺼짐")
+                            Text(blockAds || blockTrackers || hideCookieBanners ? "켜짐" : "꺼짐")
                         } label: {
                             Label { Text("콘텐츠 차단") } icon: { ProtectionMark(size: 20) }
                         }
@@ -124,7 +128,7 @@ struct SettingsView: View {
                     Toggle(isOn: $safeBrowsing) { Label("안전한 브라우징", systemImage: "exclamationmark.triangle") }
                         .onChange(of: safeBrowsing) { BrowserTab.applySafeBrowsingToOpenTabs() }
                     Toggle(isOn: $closePrivateOnExit) { Label("시크릿 모드 나갈 때 탭 닫기", systemImage: "eye.slash") }
-                    if AppLock.isAvailable {
+                    if AppLock.isAvailable || AppLock.shared.mode != .off {
                         Picker(selection: Binding(get: { AppLock.shared.mode },
                                                   set: { new in Task { await AppLock.shared.changeMode(to: new) } })) {
                             ForEach(AppLockMode.allCases) { Text($0.label).tag($0) }

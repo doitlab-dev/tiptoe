@@ -16,7 +16,8 @@ struct AppOpenCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("다른 앱으로 이동할까요?")
                         .font(.body.weight(.semibold))
-                    Text("\(tab.url?.host() ?? "이 페이지")에서 설치된 앱을 열려고 해요")
+                    // 실제로 요청한 곳(광고 프레임 등)을 보여 준다. "다시 묻지 않기"도 이 출처에 저장된다.
+                    Text("\(tab.pendingAppOrigin ?? tab.url?.host() ?? "이 페이지")에서 설치된 앱을 열려고 해요")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
@@ -56,6 +57,8 @@ struct AppOpenCard: View {
         .padding(18)
         .tiptoeGlass(in: RoundedRectangle(cornerRadius: 30, style: .continuous), interactive: false)
         .padding(.horizontal, 10)
+        // 다른 요청으로 카드가 다시 뜨면 체크를 풀어 둔다.
+        .onChange(of: tab.pendingAppURL) { remember = false }
     }
 }
 

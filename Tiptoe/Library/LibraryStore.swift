@@ -240,7 +240,11 @@ final class LibraryStore {
             let entry = HistoryEntry(title: title.isEmpty ? host : title, urlString: string, host: host)
             context.insert(entry)
             history.insert(entry, at: 0)
-            if history.count > historyLimit { history.removeLast(history.count - historyLimit) }
+            if history.count > historyLimit {
+                // 넘친 오래된 기록은 저장소에서도 지운다(예전엔 목록에서만 빼서 다시 읽을 때 되살아났다, 12/8 리뷰).
+                for old in history[historyLimit...] { context.delete(old) }
+                history.removeLast(history.count - historyLimit)
+            }
         }
         save()
     }

@@ -45,11 +45,28 @@ enum SettingsSync {
         // 새 기기에서 클라우드가 아직 안 내려왔을 때 기본값으로 덮어쓰지 않게(12/7 리뷰).
         isWaitingForCloud = true
         pull(nil)
+        let before = snapshot()
         Task {
             try? await Task.sleep(for: .seconds(10))
+            // 기다리는 동안 사용자가 이 기기에서 바꾼 키만 올린다(받은 값으로 바뀐 키는 제외).
+            // 클라우드가 늦게 내려와도 기본값으로 다른 기기 설정을 덮지 않게(12/9 재리뷰).
+            let changedHere = keys.filter { !isEqual(before[$0], UserDefaults.standard.object(forKey: $0)) && !pulledKeys.contains($0) }
             isWaitingForCloud = false
             pushMissing()
+            let cloud = NSUbiquitousKeyValueStore.default
+            for key in changedHere {
+                if let value = UserDefaults.standard.object(forKey: key) { cloud.set(value, forKey: key) } else { cloud.removeObject(forKey: key) }
+            }
         }
+    }
+
+    /// 받은 값으로 바뀐 키(처음 대기 중 사용자 변경과 구분).
+    private static var pulledKeys: Set<String> = []
+
+    private static func snapshot() -> [String: Any] {
+        var values: [String: Any] = [:]
+        for key in keys { if let value = UserDefaults.standard.object(forKey: key) { values[key] = value } }
+        return values
     }
 
     private static func pushMissing() {
@@ -80,11 +97,19 @@ enum SettingsSync {
             let remote = cloud.object(forKey: key)
             // 클라우드에 없는 키는 건드리지 않는다(처음 받을 때 로컬 값이 지워지지 않게). 다른 기기에서 지운 키만 지운다.
             if remote == nil && changed == nil { continue }
-            if !isEqual(defaults.object(forKey: key), remote) { defaults.set(remote, forKey: key) }
+            if !isEqual(defaults.object(forKey: key), remote) {
+                defaults.set(remote, forKey: key)
+                if isWaitingForCloud { pulledKeys.insert(key) }
+            }
         }
         SiteSettings.shared.reloadFromDefaults()
         ContentBlocker.shared.reapplyAll()
         BrowserTab.applySafeBrowsingToOpenTabs()
+        // 다른 기기에서 차단 목록 자동 갱신을 껐으면 받아 둔 목록도 버린다(설정 화면에서 끌 때와 같게).
+        if changed?.contains(SettingsKey.autoUpdateRules) ?? true, !SettingsKey.bool(SettingsKey.autoUpdateRules), RuleUpdater.savedManifest != nil {
+            RuleUpdater.removeDownloaded()
+            Task { await ContentBlocker.shared.applyCurrentSources() }
+        }
     }
 
     private static func isEqual(_ a: Any?, _ b: Any?) -> Bool {

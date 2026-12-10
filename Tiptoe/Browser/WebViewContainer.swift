@@ -19,6 +19,12 @@ struct WebViewHost: UIViewRepresentable {
     final class HostView: UIView {
         private weak var current: WKWebView?
 
+        /// 크기가 정해진 뒤 바 자리(obscuredContentInsets, iOS 26+)를 다시 넣는다. 크기 0일 때 넣은 값은 적용되지 않는다.
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            (current?.navigationDelegate as? BrowserTab)?.applyObscuredInset()
+        }
+
         func show(_ webView: WKWebView) {
             guard current !== webView else { return }
             let previous = current

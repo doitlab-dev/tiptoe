@@ -48,6 +48,10 @@ final class BlockCounter: NSObject, WKScriptMessageHandler {
         guard let webView = message.webView, let tab = tabs.object(forKey: webView),
               let string = message.body as? String, let host = URL(string: string)?.host(),
               ContentBlocker.shared.isBlockedHost(host) else { return }
+        // 차단이 꺼진 사이트·설정에서는 실패한 요청을 막은 수로 세지 않는다(12/8 리뷰).
+        let pageHost = webView.url?.host()
+        guard ContentBlocker.Kind.ads.isEnabled || ContentBlocker.Kind.privacy.isEnabled,
+              pageHost.map({ SiteSettings.shared.isProtectionOn($0, isPrivate: tab.isPrivate) }) ?? true else { return }
         tab.recordBlocked(host: host)
     }
 }

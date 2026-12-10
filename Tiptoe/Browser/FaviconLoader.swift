@@ -49,8 +49,14 @@ final class FaviconLoader {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         cache.removeAll()
         misses.removeAll()
+        diskMisses.removeAll()
+        diskGeneration += 1
         UserDefaults.standard.removeObject(forKey: Self.missesKey)
     }
+    /// 디스크를 지울 때마다 오르는 번호: 지우기 전에 시작한 받기가 끝나 다시 저장하지 않게(흔적 지우기 직후 부활, 12/8 리뷰).
+    private var diskGeneration = 0
+    /// 디스크에 없는 것으로 확인한 호스트(화면을 그릴 때마다 디스크를 다시 뒤지지 않게).
+    private var diskMisses: Set<String> = []
     private var misses: Set<String> = []
 
     /// 쿠키·캐시를 공유하지 않는 별도 세션.
@@ -96,10 +102,12 @@ final class FaviconLoader {
         // 시크릿 탭은 시크릿 세션에서 받은 아이콘만 쓴다(일반 방문 기록과 섞지 않음).
         if isPrivate { return privateCache[host] }
         if let hit = cache[host] { return hit }
+        if diskMisses.contains(host) { return nil }
         if let file = fileURL(for: host), let data = try? Data(contentsOf: file), let image = UIImage(data: data) {
             cache[host] = image
             return image
         }
+        diskMisses.insert(host)
         return nil
     }
 
@@ -107,6 +115,7 @@ final class FaviconLoader {
         guard let pageURL = webView.url, let host = pageURL.host() else { return nil }
         let isPrivate = !persist
         let generation = privateGeneration
+        let savedGeneration = diskGeneration
         if let hit = cachedIcon(for: pageURL, isPrivate: isPrivate) { return hit }
         if isPrivate ? privateMisses.contains(host) : misses.contains(host) { return nil }
 
@@ -118,11 +127,14 @@ final class FaviconLoader {
         for url in urls {
             if let image = await download(url) {
                 if isPrivate {
-                    guard generation == privateGeneration else { return nil }
+                    guard generation == privateGeneration, webView.url?.host() == host else { return nil }
                     privateCache[host] = image
                     return image
                 }
+                // 받는 사이 다른 사이트로 갔거나 디스크를 지웠으면 저장하지 않는다(다른 사이트 아이콘이 붙거나 지운 흔적이 되살아나지 않게).
+                guard webView.url?.host() == host, savedGeneration == diskGeneration else { return nil }
                 cache[host] = image
+                diskMisses.remove(host)
                 if persist, let file = fileURL(for: host), let png = image.pngData() {
                     try? png.write(to: file, options: .atomic)
                 }
@@ -148,6 +160,7 @@ final class FaviconLoader {
         guard !misses.contains(host), !ContentBlocker.shared.isBlockedHost(host) else { return false }
         var recentMisses = UserDefaults.standard.dictionary(forKey: Self.missesKey) as? [String: Date] ?? [:]
         if let missed = recentMisses[host], Date().timeIntervalSince(missed) < 7 * 24 * 3600 { return false }
+        let savedGeneration = diskGeneration
         for path in ["/apple-touch-icon.png", "/apple-touch-icon-precomposed.png", "/favicon.ico"] {
             guard !Task.isCancelled else { return false }
             var components = URLComponents()
@@ -156,12 +169,14 @@ final class FaviconLoader {
             components.port = siteURL.port
             components.path = path
             guard let url = components.url, let image = await download(url) else { continue }
+            guard savedGeneration == diskGeneration else { return false }  // 받는 사이 흔적 지우기를 했으면 저장하지 않는다
             cache[host] = image
+            diskMisses.remove(host)
             if let file = fileURL(for: host), let png = image.pngData() { try? png.write(to: file, options: .atomic) }
             return true
         }
-        guard !Task.isCancelled else { return false }
-        misses.insert(host)
+        guard !Task.isCancelled, savedGeneration == diskGeneration else { return false }
+        // 실패는 이 경로(바로가기 아이콘)에만 기록한다: 실제로 방문하면 페이지가 알려 주는 아이콘(<link rel=icon>)은 받게(12/8 리뷰).
         // 기다리는 사이 다른 바로가기가 남긴 기록을 덮지 않게 다시 읽는다.
         recentMisses = UserDefaults.standard.dictionary(forKey: Self.missesKey) as? [String: Date] ?? [:]
         recentMisses = recentMisses.filter { Date().timeIntervalSince($0.value) < 7 * 24 * 3600 }

@@ -48,7 +48,7 @@ struct MenuSheet: View {
                             if let url = tab.url { library.addBookmark(title: tab.title, url: url) }
                             dismiss()
                         }
-                        .disabled(tab.url == nil)
+                        .disabled(tab.url?.host() == nil)  // 받은 문서(file://)는 북마크하지 않는다
                     }
                     Divider().padding(.leading, 52)
                     row("북마크 · 기록", "book") { dismissThen(onShowLibrary) }

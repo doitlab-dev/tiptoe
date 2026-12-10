@@ -35,7 +35,18 @@ final class AppLock {
     private(set) var isAuthenticating = false
 
     /// 앱이 배경으로 갈 때.
+    /// 배경에 다녀왔는지(돌아왔을 때 한 번만 자동으로 인증을 묻는다. Face ID 창이 닫힐 때의 비활성→활성은 제외).
+    private(set) var returnedFromBackground = false
+
+    /// 앱이 돌아왔을 때: 배경에 다녀온 경우에만 잠금 화면에서 인증을 한 번 묻는다.
+    func appDidBecomeActive() async {
+        guard returnedFromBackground else { return }
+        returnedFromBackground = false
+        if AppLockWindow.isShowing { await unlock() }
+    }
+
     func appDidEnterBackground() {
+        returnedFromBackground = true
         switch mode {
         case .off: break
         case .whole: isAppLocked = true
@@ -45,10 +56,12 @@ final class AppLock {
 
     /// 지금 잠금 화면을 보여야 하는지. `showingPrivate`: 시크릿 탭(또는 탭 화면의 시크릿 목록)이 보이는 중.
     func needsLock(showingPrivate: Bool) -> Bool {
+        // 기기 암호를 꺼서 인증할 수 없으면 잠그지 않는다(잠그면 영영 못 연다, 12/8 리뷰). 암호가 없으면 잠금 의미도 없다.
+        guard Self.isAvailable else { return false }
         switch mode {
-        case .off: false
-        case .whole: isAppLocked
-        case .privateOnly: showingPrivate && !isPrivateUnlocked
+        case .off: return false
+        case .whole: return isAppLocked
+        case .privateOnly: return showingPrivate && !isPrivateUnlocked
         }
     }
 
@@ -58,11 +71,11 @@ final class AppLock {
         isPrivateUnlocked = true
     }
 
-    /// 잠금 설정 바꾸기. 지금보다 약하게(끄기·앱 전체 → 시크릿만) 바꿀 때는 인증을 먼저 받는다.
+    /// 잠금 설정 바꾸기. 잠금이 켜져 있으면 어떻게 바꾸든 인증을 먼저 받는다
+    /// ("시크릿만 → 앱 전체"로 바꾸며 잠긴 시크릿 탭이 인증 없이 풀리던 것, 12/8 리뷰). 기기 암호가 없으면 인증 없이.
     func changeMode(to newMode: AppLockMode) async {
         guard newMode != mode else { return }
-        let weaker = mode == .whole || (mode == .privateOnly && newMode == .off)
-        if weaker { guard await authenticate(reason: "앱 잠금 설정을 바꿔요") else { return } }
+        if mode != .off, Self.isAvailable { guard await authenticate(reason: "앱 잠금 설정을 바꿔요") else { return } }
         mode = newMode
         UserDefaults.standard.set(newMode.rawValue, forKey: SettingsKey.appLock)
         // 방금 켠 잠금은 이번 사용 중에는 풀린 상태로 둔다(설정 화면이 바로 잠기지 않게).
@@ -118,6 +131,10 @@ enum AppLockWindow {
                 .first(where: { $0.activationState != .unattached }) else { return }
         let lockWindow = UIWindow(windowScene: scene)
         lockWindow.windowLevel = .alert + 1
+        // 앱 창의 밝기(다크·라이트·시크릿)를 따른다.
+        if let appWindow = scene.windows.first(where: { $0.isKeyWindow }) ?? scene.windows.first {
+            lockWindow.overrideUserInterfaceStyle = appWindow.overrideUserInterfaceStyle
+        }
         let host = UIHostingController(rootView: AppLockView(isPrivateOnly: isPrivateOnly, onLeavePrivate: onLeavePrivate)
             .tint(Color.tiptoeAccent))
         lockWindow.rootViewController = host

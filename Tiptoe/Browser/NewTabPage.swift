@@ -11,6 +11,7 @@ struct NewTabPage: View {
 
     @Environment(LibraryStore.self) private var library
     @AppStorage(SettingsKey.newTabBehavior) private var behavior: NewTabBehavior = .startPage
+    @AppStorage(SettingsKey.homepageKind) private var homepageKind: HomepageKind = .startPage
     @AppStorage(SettingsKey.newTabShowsFavorites) private var showsFavorites = true
     @AppStorage(SettingsKey.newTabShowsProtection) private var showsProtection = true
     @AppStorage(SettingsKey.newTabShowsRecent) private var showsRecent = true
@@ -24,7 +25,9 @@ struct NewTabPage: View {
     var body: some View {
         Group {
             if tab.isPrivate {
-                privateIntro
+                // 가로 화면·큰 글씨에서 잘리지 않게 스크롤되게 한다.
+                ScrollView { privateIntro }
+                    .scrollBounceBehavior(.basedOnSize)
             } else if behavior == .blank {
                 Color.clear
             } else {
@@ -40,7 +43,8 @@ struct NewTabPage: View {
     private var background: some View {
         if tab.isPrivate {
             Color.black
-        } else if behavior == .startPage, let image = NewTabBackground.image(version: backgroundVersion) {
+        } else if behavior == .startPage || (behavior == .homepage && homepageKind == .startPage),
+                  let image = NewTabBackground.image(version: backgroundVersion) {
             GeometryReader { proxy in
                 Image(uiImage: image)
                     .resizable()

@@ -90,6 +90,8 @@ final class TabStore {
         let selected = snapshot.tabs.first(where: \.isSelected).flatMap { s in tabs.first { $0.id == s.id } } ?? tabs.last
         if let selected {
             selectedID = selected.id
+            // 다시 열자마자 보는 탭이니 "오래 안 본 탭"으로 치지 않는다.
+            selected.lastActiveAt = Date()
             selected.activateIfNeeded()
         }
         return true
@@ -147,6 +149,8 @@ final class TabStore {
     }
 
     func select(_ tab: BrowserTab) {
+        // 이미 닫힌 탭(예: 닫은 뒤 남은 "보기" 안내)을 고르면 화면이 비므로 무시한다.
+        guard tabs.contains(where: { $0.id == tab.id }) else { return }
         let previous = selectedTab
         selectedID = tab.id
         tab.lastActiveAt = Date()
@@ -170,6 +174,10 @@ final class TabStore {
         }
 
         defer { scheduleSave() }
+        // 시크릿 탭을 보는 중에 마지막 일반 탭을 닫아도 일반 탭이 하나는 남게 한다(iPad 사이드바가 비던 것, 12/8 리뷰).
+        if !tab.isPrivate, selectedID != tab.id, !tabs.contains(where: { !$0.isPrivate }) {
+            insert(BrowserTab(), after: nil, select: false)
+        }
         // 페이지가 연 새 창을 닫으면 그 창을 연 탭으로 돌아간다(옆 탭으로 튀지 않게).
         if selectedID == tab.id, tab.wasOpenedByPage, let opener = tab.openerTab,
            tabs.contains(where: { $0.id == opener.id }) {
@@ -220,10 +228,12 @@ final class TabStore {
               let from = tabs.firstIndex(where: { $0.id == id }),
               let target = tab(id: targetID),
               tabs[from].isPrivate == target.isPrivate else { return false }
+        let movingForward = from < (tabs.firstIndex(where: { $0.id == targetID }) ?? 0)
         let moving = tabs.remove(at: from)
         moving.groupID = target.groupID
-        let to = tabs.firstIndex(where: { $0.id == targetID }) ?? tabs.count
-        tabs.insert(moving, at: to)
+        let targetIndex = tabs.firstIndex(where: { $0.id == targetID }) ?? tabs.count
+        // 뒤쪽 탭 위에 놓으면 그 뒤로(앞으로 옮길 때만 그 앞). 예전엔 늘 "앞"이라 바로 다음 자리·맨 끝으로 못 옮겼다(12/8 리뷰).
+        tabs.insert(moving, at: movingForward ? min(targetIndex + 1, tabs.count) : targetIndex)
         scheduleSave()
         return true
     }
@@ -359,7 +369,10 @@ final class TabStore {
         }
         let previousSelection = selectedID
         let existingIDs = Set(tabs.map(\.id))
-        for tab in targets { close(tab) }
+        // 여러 탭을 닫을 때 보고 있던 탭을 먼저 닫으면 다음 탭을 고르고, 그것도 닫히면 또 고르며
+        // 안 열었던 탭의 웹뷰가 줄줄이 만들어졌다(12/8 리뷰). 지금 보는 탭을 닫으면 맨 나중에 닫는다.
+        let ordered = targets.filter { $0.id != selectedID } + targets.filter { $0.id == selectedID }
+        for tab in ordered { close(tab) }
         guard !closed.isEmpty else { return }
         // 마지막 탭을 닫아 빈 새 탭이 대신 생겼으면 기억해 둔다: 실행 취소하면 그 빈 탭을 치우고 닫은 탭을 다시 보여 준다.
         let reselect = closed.contains { $0.id == previousSelection } ? previousSelection : nil
@@ -466,8 +479,12 @@ final class TabStore {
     func staleTabs(threshold: StaleTabThreshold = .current) -> [BrowserTab] {
         guard let interval = threshold.interval else { return [] }
         let cutoff = Date().addingTimeInterval(-interval)
-        return tabs.filter { !$0.isPrivate && $0.id != selectedID && $0.lastActiveAt < cutoff }
+        // 이미 "오래된 탭" 그룹에 모아 둔 탭은 다시 제안하지 않는다(매일 "그룹으로 묶기"가 반복되던 것, 12/8 리뷰).
+        let staleGroupID = groups.first { $0.name == Self.staleGroupName }?.id
+        return tabs.filter { !$0.isPrivate && $0.id != selectedID && $0.lastActiveAt < cutoff && ($0.groupID == nil || $0.groupID != staleGroupID) }
     }
+
+    static let staleGroupName = "오래된 탭"
 
     /// 하루 한 번, 정리할 탭이 있으면 제안을 띄운다.
     func checkStaleTabs(force: Bool = false) {
@@ -492,9 +509,9 @@ final class TabStore {
     /// "오래된 탭" 그룹으로 모아 접어둔다.
     func groupStaleTabs() {
         let stale = staleTabs()
-        guard !stale.isEmpty else { return }
-        let existing = groups.first { $0.name == "오래된 탭" }
-        let group = existing ?? addGroup(name: "오래된 탭", color: .gray)
+        guard !stale.isEmpty else { staleSuggestion = nil; return }
+        let existing = groups.first { $0.name == Self.staleGroupName }
+        let group = existing ?? addGroup(name: Self.staleGroupName, color: .gray)
         let previous = stale.map { ($0, $0.groupID) }
         for tab in stale { tab.groupID = group.id }
         if let index = groups.firstIndex(where: { $0.id == group.id }) { groups[index].isCollapsed = true }
@@ -510,7 +527,7 @@ final class TabStore {
     /// 보관함 "보관한 탭" 폴더에 북마크로 남기고 닫는다.
     func archiveStaleTabs(into library: LibraryStore) {
         let stale = staleTabs()
-        guard !stale.isEmpty else { return }
+        guard !stale.isEmpty else { staleSuggestion = nil; return }
         let folder = library.folders.first { $0.name == "보관한 탭" } ?? library.addFolder(name: "보관한 탭")
         for tab in stale {
             if let url = tab.url { library.addBookmark(title: tab.title, url: url, folderID: folder.id) }

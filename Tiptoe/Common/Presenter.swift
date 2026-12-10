@@ -32,6 +32,20 @@ enum Presenter {
         return true
     }
 
+    /// 다른 창이 닫히는 중이면 끝날 때까지(최대 3초) 기다렸다가 띄우고, 실제로 화면에 올라갔는지 확인한다.
+    /// 웹페이지가 alert·confirm을 연달아 부르거나 시트가 닫히는 중에 부르면 UIKit이 조용히 거절해, 답을 기다리던
+    /// 웹페이지(탭)가 영영 멈췄다(12/8 리뷰). 못 띄우면 false → 호출한 쪽이 취소로 답한다.
+    static func presentWhenReady(_ controller: UIViewController) async -> Bool {
+        for _ in 0..<30 {
+            guard let top = topViewController else { return false }
+            if top.presentedViewController == nil, !top.isBeingDismissed, !top.isBeingPresented { break }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        guard present(controller) else { return false }
+        try? await Task.sleep(for: .milliseconds(300))
+        return controller.presentingViewController != nil
+    }
+
     /// 공유 시트 (링크 길게 누르기 > 공유 등).
     static func share(_ items: [Any]) {
         _ = present(UIActivityViewController(activityItems: items, applicationActivities: nil))
@@ -44,37 +58,41 @@ enum Presenter {
     }
 
     static func alert(message: String, host: String?) async {
-        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+        await withCheckedContinuation { (raw: CheckedContinuation<Void, Never>) in
+            let done = ResumeOnce(raw)
             let alert = UIAlertController(title: siteTitle(host), message: message, preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "확인", style: .default) { _ in done.resume() })
-            if !present(alert) { done.resume() }
+            alert.addAction(UIAlertAction(title: "확인", style: .default) { _ in done.resume(returning: ()) })
+            Task { if await !presentWhenReady(alert) { done.resume(returning: ()) } }
         }
     }
 
     static func confirm(message: String, host: String?) async -> Bool {
-        await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
+        await withCheckedContinuation { (raw: CheckedContinuation<Bool, Never>) in
+            let done = ResumeOnce(raw)
             let alert = UIAlertController(title: siteTitle(host), message: message, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "취소", style: .cancel) { _ in done.resume(returning: false) })
             alert.addAction(UIAlertAction(title: "확인", style: .default) { _ in done.resume(returning: true) })
-            if !present(alert) { done.resume(returning: false) }
+            Task { if await !presentWhenReady(alert) { done.resume(returning: false) } }
         }
     }
 
     static func prompt(message: String, defaultText: String?, host: String?) async -> String? {
-        await withCheckedContinuation { (done: CheckedContinuation<String?, Never>) in
+        await withCheckedContinuation { (raw: CheckedContinuation<String?, Never>) in
+            let done = ResumeOnce(raw)
             let alert = UIAlertController(title: siteTitle(host), message: message, preferredStyle: .alert)
             alert.addTextField { $0.text = defaultText }
             alert.addAction(UIAlertAction(title: "취소", style: .cancel) { _ in done.resume(returning: nil) })
             alert.addAction(UIAlertAction(title: "확인", style: .default) { [weak alert] _ in
                 done.resume(returning: alert?.textFields?.first?.text ?? "")
             })
-            if !present(alert) { done.resume(returning: nil) }
+            Task { if await !presentWhenReady(alert) { done.resume(returning: nil) } }
         }
     }
 
     /// HTTP 기본 인증(공유기·내부 서버 관리 화면 등) 로그인 창.
     static func login(host: String, realm: String?) async -> (user: String, password: String)? {
-        await withCheckedContinuation { (done: CheckedContinuation<(user: String, password: String)?, Never>) in
+        await withCheckedContinuation { (raw: CheckedContinuation<(user: String, password: String)?, Never>) in
+            let done = ResumeOnce(raw)
             var message = "\(host)에 로그인해야 해요."
             if let realm, !realm.isEmpty { message += "\n\(realm)" }
             let alert = UIAlertController(title: "로그인", message: message, preferredStyle: .alert)
@@ -85,8 +103,20 @@ enum Presenter {
                 let fields = alert?.textFields ?? []
                 done.resume(returning: (fields.first?.text ?? "", fields.last?.text ?? ""))
             })
-            if !present(alert) { done.resume(returning: nil) }
+            Task { if await !presentWhenReady(alert) { done.resume(returning: nil) } }
         }
+    }
+}
+
+/// continuation을 한 번만 이어 준다. 대화상자 버튼(사용자)과 "띄우지 못함"(presentWhenReady) 두 곳에서 부를 수 있어
+/// 두 번 이어 주면 앱이 죽는다(버튼을 0.3초 안에 누른 경우, 12/9 재리뷰).
+@MainActor
+final class ResumeOnce<T: Sendable> {
+    private var continuation: CheckedContinuation<T, Never>?
+    init(_ continuation: CheckedContinuation<T, Never>) { self.continuation = continuation }
+    func resume(returning value: T) {
+        continuation?.resume(returning: value)
+        continuation = nil
     }
 }
 

@@ -24,7 +24,8 @@ struct NewTabSettingsView: View {
                 }
             }
 
-            if behavior == .startPage {
+            // "홈페이지"인데 홈페이지가 새 탭 페이지면 결국 새 탭 페이지가 열리므로 설정도 보인다.
+            if behavior == .startPage || (behavior == .homepage && homepageKind == .startPage) {
                 Section("새 탭 페이지에 보일 것") {
                     Toggle(isOn: $showsFavorites) { Label("바로가기", systemImage: "square.grid.2x2") }
                     Toggle(isOn: $showsProtection) { Label("이번 주 보호 현황", systemImage: "chart.bar") }
@@ -48,7 +49,8 @@ struct HomepageSettingsView: View {
 
     private var resolved: URL? {
         let text = draft.trimmingCharacters(in: .whitespaces)
-        guard !text.isEmpty, let url = AddressResolver.resolve(text, template: "%s"), url.host() != nil else { return nil }
+        guard !text.isEmpty, let url = AddressResolver.resolveForSaving(text, template: "%s"), url.host() != nil,
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return nil }
         return url
     }
 
@@ -94,7 +96,9 @@ struct HomepageSettingsView: View {
     }
 
     private func commit() {
-        if let resolved { urlString = resolved.absoluteString }
+        // 다 지우면 비운다(예전엔 이전 주소가 되살아났다). 웹 주소(http/https)만 저장한다.
+        if draft.trimmingCharacters(in: .whitespaces).isEmpty { urlString = "" }
+        else if let resolved { urlString = resolved.absoluteString }
         isEditing = false
     }
 }

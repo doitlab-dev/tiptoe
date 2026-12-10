@@ -184,7 +184,21 @@ final class ContentBlocker {
     }
 
     /// 설정을 바꿨을 때 등: 지금 쓸 목록(받은 것/앱 것)으로 다시 맞춘다.
+    /// 앞의 맞추기가 끝난 뒤에 차례로 한다(자동 갱신 스위치를 빠르게 껐다 켜면 겹쳐 돌며 쓰던 규칙을 지울 수 있었다, 12/8 리뷰).
+    @ObservationIgnored private var sourcesTask: Task<Void, Never>?
+
     func applyCurrentSources() async {
+        let previous = sourcesTask
+        let task = Task { @MainActor in
+            await previous?.value
+            await self.prepare()
+            await self.applyCurrentSourcesNow()
+        }
+        sourcesTask = task
+        await task.value
+    }
+
+    private func applyCurrentSourcesNow() async {
         guard let metaURL = Bundle.main.url(forResource: "metadata", withExtension: "json"),
               let metaData = try? Data(contentsOf: metaURL),
               let meta = try? JSONDecoder().decode([String: ListInfo].self, from: metaData),
@@ -226,6 +240,8 @@ final class ContentBlocker {
             NSLog("[ContentBlocker] compiled %@ in %@", kind.rawValue, String(describing: ContinuousClock.now - start))
             #endif
             attach(list, kind: kind)
+            // 이 목록의 예전 오류는 지운다(복구돼도 오류 표시가 남던 것).
+            if failure?.hasPrefix(kind.label) == true { failure = nil }
         } catch {
             failure = "\(kind.label) 목록 컴파일 실패: \(error.localizedDescription)"
         }
@@ -233,6 +249,8 @@ final class ContentBlocker {
 
     private func attach(_ list: WKContentRuleList?, kind: Kind) {
         lists[kind] = list
+        // 캐시에서 붙여 복구된 경우에도 이 목록의 예전 오류 표시를 지운다.
+        if list != nil, failure?.hasPrefix(kind.label) == true { failure = nil }
         applyToAll()
     }
 

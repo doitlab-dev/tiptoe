@@ -69,7 +69,9 @@ final class DownloadManager: NSObject, WKDownloadDelegate {
                 destination = folder.appending(path: name)
             } else {
                 try FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
-                destination = Self.uniqueURL(for: name, in: Self.folder)
+                // 받는 중인 다른 다운로드가 잡아 둔 경로도 피한다(같은 이름을 동시에 받으면 겹쳐 실패하며 앞 파일까지 지워졌다).
+                let reserved = Set(pending.values.compactMap { $0.destination?.standardizedFileURL.path })
+                destination = Self.uniqueURL(for: name, in: Self.folder, avoiding: reserved)
             }
         } catch {
             pending[key] = nil
@@ -131,7 +133,8 @@ final class DownloadManager: NSObject, WKDownloadDelegate {
         let folder = file.deletingLastPathComponent()
         if isPDF, let store, let copy = OpenedFiles.importFile(file, isPrivate: true) {
             try? FileManager.default.removeItem(at: folder)
-            store.newTab(url: copy, isPrivate: true)
+            // 시크릿 탭을 보는 중일 때만 그 탭으로 넘어간다(일반 탭을 보는 중이면 뒤에 열어 두기만).
+            store.newTab(url: copy, isPrivate: true, select: store.selectedTab?.isPrivate == true)
             return
         }
         let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
@@ -311,7 +314,11 @@ final class DownloadManager: NSObject, WKDownloadDelegate {
 
     /// 시크릿 탭 PDF를 공유 시트로 내보내는 동안만 두는 곳. 앱이 그사이 꺼졌으면 다음 실행 때 지운다.
     static var privatePDFFolder: URL { FileManager.default.temporaryDirectory.appending(path: "PrivatePDF", directoryHint: .isDirectory) }
-    static func removePrivatePDFLeftovers() { try? FileManager.default.removeItem(at: privatePDFFolder) }
+    /// 앱을 켤 때: 지난번에 앱이 꺼지며 남은 시크릿 PDF·시크릿 다운로드 임시 파일을 지운다.
+    static func removePrivatePDFLeftovers() {
+        try? FileManager.default.removeItem(at: privatePDFFolder)
+        try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appending(path: "Downloads", directoryHint: .isDirectory))
+    }
 
     /// 지금 페이지를 A4 여러 쪽 PDF로 만든다(인쇄와 같은 모양). 일반 탭은 다운로드 폴더에 저장하고 "열기" 알림,
     /// 시크릿 탭은 기기에 남기지 않도록 공유 시트로만 내보낸 뒤 지운다.
@@ -356,12 +363,12 @@ final class DownloadManager: NSObject, WKDownloadDelegate {
     }
 
     /// 같은 이름이 있으면 "이름 (1).pdf"처럼 번호를 붙인다.
-    private static func uniqueURL(for name: String, in folder: URL) -> URL {
+    private static func uniqueURL(for name: String, in folder: URL, avoiding reserved: Set<String> = []) -> URL {
         let base = (name as NSString).deletingPathExtension
         let ext = (name as NSString).pathExtension
         var candidate = folder.appending(path: name)
         var number = 1
-        while FileManager.default.fileExists(atPath: candidate.path) {
+        while FileManager.default.fileExists(atPath: candidate.path) || reserved.contains(candidate.standardizedFileURL.path) {
             let numbered = ext.isEmpty ? "\(base) (\(number))" : "\(base) (\(number)).\(ext)"
             candidate = folder.appending(path: numbered)
             number += 1

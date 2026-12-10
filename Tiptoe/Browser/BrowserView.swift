@@ -118,8 +118,11 @@ struct BrowserScreen: View {
     /// 바가 펼쳐져 있을 때의 높이. 스크롤로 바가 숨어도 웹페이지 여백은 이 값으로 유지한다(접힘↔펼침 반복 방지).
     @State private var expandedBarHeight: CGFloat = 0
     /// 웹페이지를 바 밑까지 깔지 (고정 메뉴가 바 쪽 끝에 없을 때만).
+    /// iOS 26+는 항상 바 밑까지 깔고 `obscuredContentInsets`로 바 자리를 알린다(사이트 고정 요소를 WebKit이 바 위로 올림).
+    /// 그 전 버전은 고정 메뉴가 바 쪽 끝에 있을 때만 바 앞에서 페이지를 끝낸다.
     private var underBar: Bool {
-        barPosition == .bottom ? !tab.hasFixedBottomBar : !tab.hasFixedTopBar
+        if BrowserTab.usesObscuredInsets { return true }
+        return barPosition == .bottom ? !tab.hasFixedBottomBar : !tab.hasFixedTopBar
     }
     /// 바(+카드) 영역 높이. 웹페이지 스크롤 여백으로 쓴다.
     @State private var barAreaHeight: CGFloat = 0
@@ -140,7 +143,7 @@ struct BrowserScreen: View {
     private var keyboardShortcuts: some View {
         let sameMode = store.tabs(isPrivate: tab.isPrivate)
         return Group {
-            Button("새 탭") { store.newTab(isPrivate: tab.isPrivate) }.keyboardShortcut("t", modifiers: .command)
+            Button("새 탭") { store.newTab(groupID: tab.isPrivate ? nil : tab.groupID, isPrivate: tab.isPrivate) }.keyboardShortcut("t", modifiers: .command)
             Button("새 시크릿 탭") { store.newTab(isPrivate: true) }.keyboardShortcut("n", modifiers: [.command, .shift])
             Button("탭 닫기") { store.closeWithUndo([tab]) }.keyboardShortcut("w", modifiers: .command)
             Button("주소 입력") { isEditingAddress = true }.keyboardShortcut("l", modifiers: .command)
@@ -190,7 +193,7 @@ struct BrowserScreen: View {
             // 대신 바 높이만큼 스크롤 여백(contentInset)을 줘서 페이지 끝·고정 메뉴가 바에 가려지지 않게 한다.
             // 단, 그쪽 끝에 고정 메뉴가 있는 페이지(유튜브 하단 탭 등)는 바 앞에서 끝낸다(공개 API로는 고정 요소를 올릴 수 없음).
             WebViewHost(webView: tab.webView)
-                .ignoresSafeArea(.container, edges: underBar ? (barPosition == .bottom ? .bottom : .top) : [])
+                .ignoresSafeArea(.container, edges: BrowserTab.usesObscuredInsets ? .vertical : (underBar ? (barPosition == .bottom ? .bottom : .top) : []))
 
             if isBlank {
                 NewTabPage(tab: tab, store: store,
@@ -235,7 +238,8 @@ struct BrowserScreen: View {
             .animation(.snappy(duration: 0.2), value: tab.pickSelection)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
                 barAreaHeight = $0
-                if !layoutHidesSpace { expandedBarHeight = $0 }
+                // 카드(알림·실행 취소 등)가 떠 있을 때의 높이는 바 높이로 기억하지 않는다(카드가 사라진 뒤 여백이 커진 채 남았다).
+                if !layoutHidesSpace && !hasCards { expandedBarHeight = $0 }
             }
         }
         .onChange(of: barHidesSpace, initial: true) { _, hides in
@@ -245,7 +249,13 @@ struct BrowserScreen: View {
             if !scrolling { settledHidesSpace = barHidesSpace }
         }
         .onChange(of: tab.id) { settledHidesSpace = barHidesSpace }
-        .onChange(of: "\(barAreaHeight)-\(underBar)-\(barPosition.rawValue)-\(tab.id)", initial: true) {
+        .onChange(of: "\(barAreaHeight)-\(underBar)-\(barPosition.rawValue)-\(tab.id)-\(settledHidesSpace)", initial: true) {
+            if BrowserTab.usesObscuredInsets {
+                // 바가 덮는 만큼을 WebKit에 알린다. 접힘·펼침은 스크롤이 멈춘 뒤의 값으로만 바꾼다(스크롤 중 다시 배치 → 오터치 방지).
+                let covered = settledHidesSpace ? (barScroll == .compact ? Self.pillHeight : 0) : max(barAreaHeight, expandedBarHeight)
+                tab.setObscuredInset(covered, atTop: barPosition == .top)
+                return
+            }
             // 바가 숨어도 여백은 펼친 높이로 유지한다: 여백이 줄면 페이지 끝 판정이 바뀌어 바가 다시 튀어나오기 때문.
             tab.setBarInset(underBar ? max(barAreaHeight, expandedBarHeight) : 0, atTop: barPosition == .top)
         }
@@ -589,6 +599,10 @@ struct BrowserScreen: View {
         .padding(.trailing, 5)
         .frame(height: 46)
         .background(Color(.tertiarySystemFill), in: Capsule())
+        // 둥근 주소칸 어디를 눌러도 입력을 시작한다. 예전엔 글자 칸만 반응해서 아이콘·여백·숨은 버튼 자리를 누르면
+        // 아무 일도 없었다(12/9 사용자). 안의 PiP·중지·지우기 버튼은 보일 때 버튼이 먼저 받는다.
+        .contentShape(Capsule())
+        .onTapGesture { if !isEditingAddress { isEditingAddress = true } }
         // 불러오는 동안 주소 칸 아래쪽에 진행 막대 (항상 붙여 두고 투명도로만 보인다).
         .overlay(alignment: .bottomLeading) {
             LoadProgressBar(tab: tab, isHidden: isEditingAddress)

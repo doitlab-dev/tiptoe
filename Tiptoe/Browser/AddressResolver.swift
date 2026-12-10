@@ -17,12 +17,22 @@ enum AddressResolver {
             return url
         }
 
-        if looksLikeHost(text), let url = URL(string: "https://" + text) {
+        // 스킴 없이 입력한 주소는 http로 만들고 HTTPS 전환에 맡긴다: 공유기(192.168.x.x)·localhost는 http 그대로,
+        // 그 밖은 https로 바꿔 열고 실패하면 "HTTP로 계속" 카드가 뜬다(예전엔 https를 바로 붙여 둘 다 안 됐다, 12/8 리뷰).
+        if looksLikeHost(text), let url = URL(string: "http://" + text) {
             return url
         }
 
         let query = text.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.subtracting(["&", "+", "=", "?"])) ?? text
         return URL(string: template.replacingOccurrences(of: "%s", with: query))
+    }
+
+    /// 저장할 주소(홈페이지·바로가기): 내부망이 아니면 https로. 이동할 때와 달리 HTTP 전환 카드를 거치지 않고
+    /// 아이콘 받기(URLSession, ATS)에도 쓰이기 때문.
+    @MainActor
+    static func resolveForSaving(_ input: String, template: String = SearchEngine.current.template) -> URL? {
+        guard let url = resolve(input, template: template) else { return nil }
+        return HTTPSUpgrade.upgradedURL(for: url, isPrivate: false) ?? url
     }
 
     /// 공백이 없고, 점이 있거나 localhost면 주소로 본다.

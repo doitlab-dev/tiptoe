@@ -247,7 +247,7 @@ struct AddShortcutSheet: View {
         let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         // 검색어로 해석되면(점이 없는 낱말 등) 주소가 아니다.
-        guard let url = AddressResolver.resolve(text),
+        guard let url = AddressResolver.resolveForSaving(text),
               !url.absoluteString.hasPrefix(SearchEngine.current.searchURL),
               let scheme = url.scheme, scheme == "https" || scheme == "http" else {
             addressError = "주소를 확인해 주세요. 예: doitlab.dev"
