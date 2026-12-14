@@ -155,6 +155,8 @@ struct DataManagementView: View {
         case .favicons: FaviconLoader.shared.clearDiskCache()
         case .stats: ProtectionStats.shared.reset()
         case .everything:
+            // 열린 시크릿 탭의 쿠키·사이트 데이터도 지운다("모두 지우기", 12/10 보안 리포트 M15).
+            await BrowserTab.clearPrivateSessionData()
             library.clearHistory(since: nil)
             await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
             FaviconLoader.shared.clearDiskCache()

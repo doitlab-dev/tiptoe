@@ -110,7 +110,8 @@ final class BackgroundPlayback {
         guard isEnabled else { return }
         // 표시(willResignActive) 결과를 기다리지 않는다: 같은 페이지로 가는 스크립트는 순서대로 실행되므로
         // 다시 틀기 스크립트는 항상 표시 뒤에 돈다. (예전엔 표시 결과가 늦게 와서 아무것도 다시 틀지 않는 경우가 있었다.)
-        guard let tab = store?.selectedTab, tab.url != nil, tab.hasWebView, !tab.isShutDown else { return }
+        // 시크릿 탭은 배경에서 다시 틀지 않는다(주변에 들리지 않게, 12/10 보안 리포트 M8).
+        guard let tab = store?.selectedTab, tab.url != nil, tab.hasWebView, !tab.isShutDown, !tab.isPrivate else { return }
         resumeTask?.cancel()
         // 백그라운드 실행 시간: 시간이 다 되면(만료) 남은 작업을 멈추고 정확히 한 번 반납한다.
         let token = BackgroundTaskToken()
@@ -178,6 +179,53 @@ final class MediaWatcher: NSObject, WKScriptMessageHandler {
       }
       // 영상이 재생 중에 페이지에서 통째로 빠지면(SPA 이동) 이벤트가 오지 않으므로, 재생 중일 때만 가끔 다시 확인한다.
       setInterval(() => { if (last) { check(); } }, 3000);
+
+      // iPhone 영상 전체 화면을 쓸어내려 닫으면 WebKit이 영상을 멈춘다(Safari는 계속 재생, 12/14 사용자 보고 iPhone 13).
+      // 전체 화면이 끝날 때 재생 중이었으면(끝나기 직전 0.6초 안에 멈춘 것 포함) 다시 튼다.
+      // 전체 화면에서 사용자가 멈추고 한참 뒤에 닫은 경우는 그대로 둔다.
+      // 전체 화면마다 한 번만 다시 튼다: 다시 재생되면(또는 1.6초가 지나면) 끝내고, 그 뒤의 멈춤은 사용자 뜻으로 둔다(1.0.5 리뷰).
+      let session = null;
+      const finish = (s) => { if (session === s) { session = null; } };
+      const resume = (s) => {
+        if (s.resumed) { return; }
+        s.resumed = true;
+        for (const delay of [80, 400, 1000]) {
+          setTimeout(() => {
+            const v = s.video;
+            // 앱을 내리는 중(화면 잠금 등)·PiP로 바뀐 경우는 다시 틀지 않는다(시크릿 탭 멈춤과 충돌 방지).
+            if (session === s && v.paused && !v.ended && v.isConnected && !document.hidden
+                && v.webkitPresentationMode !== 'picture-in-picture') { v.play().catch(() => {}); }
+          }, delay);
+        }
+      };
+      document.addEventListener('webkitbeginfullscreen', (e) => {
+        session = { video: e.target, pausedAt: 0, endedAt: 0, playingAtEnd: false, resumed: false };
+      }, true);
+      document.addEventListener('pause', (e) => {
+        const s = session;
+        if (!s || e.target !== s.video) { return; }
+        if (s.endedAt) {
+          // 닫히는 과정에서 WebKit이 멈춘 것(끝난 직후). 다시 튼 뒤의 멈춤은 사용자가 한 것으로 보고 끝낸다.
+          if (s.resumed) { finish(s); } else if (s.playingAtEnd && Date.now() - s.endedAt < 1500) { resume(s); }
+          return;
+        }
+        s.pausedAt = Date.now();
+      }, true);
+      document.addEventListener('playing', (e) => {
+        const s = session;
+        if (!s || e.target !== s.video) { return; }
+        // 다시 튼 뒤 재생되면 끝. 닫힐 때 아직 재생 중이라 WebKit의 멈춤을 기다리는 중이면 세션을 남겨 둔다(오늘 리뷰).
+        if (s.endedAt) { if (s.resumed) { finish(s); } } else { s.pausedAt = 0; }
+      }, true);
+      document.addEventListener('webkitendfullscreen', (e) => {
+        const s = session;
+        if (!s || e.target !== s.video) { return; }
+        const v = s.video;
+        s.endedAt = Date.now();
+        s.playingAtEnd = !v.ended && (!v.paused || (s.pausedAt > 0 && s.endedAt - s.pausedAt < 600));
+        if (s.playingAtEnd && v.paused) { resume(s); }
+        setTimeout(() => finish(s), 1600);
+      }, true);
     })();
     """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: BackgroundPlayback.world)
 

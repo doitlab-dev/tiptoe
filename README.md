@@ -9,8 +9,8 @@ A privacy-focused WebKit browser for iOS. Blocks ads, trackers and cookie banner
 - 소개 / About: https://doitlab.dev/products/tiptoe
 - 개인정보 처리방침 / Privacy Policy: https://doitlab.dev/products/tiptoe/privacy/
 
-이 저장소에는 App Store에 배포된 버전의 소스만 올라옵니다. 지금 버전: 1.0.3 (50)
-This repository contains the source of released versions only. Current: 1.0.3 (50)
+이 저장소에는 App Store에 배포된 버전의 소스만 올라옵니다. 지금 버전: 1.0.5 (54)
+This repository contains the source of released versions only. Current: 1.0.5 (54)
 
 ## 기능 / Features
 
@@ -29,7 +29,7 @@ The app only connects to the following on its own. See the [Privacy Policy](http
 
 - **방문한 웹사이트 / Websites you visit** — 다른 브라우저와 같습니다. 사이트 아이콘도 그 사이트에서 쿠키 없이 받습니다. / Like any browser. Site icons are fetched from the site itself without cookies.
 - **검색엔진 / Search engine** — 주소창에서 검색을 확정할 때만 검색어가 고른 검색엔진으로 갑니다(입력 중 자동완성 없음). / Only when you submit a search (no as-you-type suggestions).
-- **차단 목록 갱신 / Block list updates** — 하루 한 번까지 `doitlab.dev`에서 정적 파일을 받습니다. 식별자·쿠키 없음, SHA-256 확인, 설정에서 끌 수 있음. / Up to once a day, static files from `doitlab.dev`; no identifiers or cookies, SHA-256 verified, can be turned off.
+- **차단 목록 갱신 / Block list updates** — 하루 한 번까지 `doitlab.dev`에서 정적 파일을 받습니다. 식별자·쿠키 없음, 서명(Ed25519) 확인, 설정에서 끌 수 있음. / Up to once a day, static files from `doitlab.dev`; no identifiers or cookies, signature-verified, can be turned off.
 - **안전한 브라우징 / Fraudulent website warning** — Apple WebKit 기능(기본 켜짐, 설정에서 끌 수 있음). / Apple WebKit feature (on by default, can be turned off).
 - **iCloud 동기화 / iCloud Sync** — 켰을 때만, 내 iCloud(Apple)로. 기본 꺼짐. / Only when enabled, to your own iCloud. Off by default.
 

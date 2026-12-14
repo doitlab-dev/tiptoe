@@ -229,7 +229,14 @@ final class LibraryStore {
     // MARK: - 기록
 
     /// 페이지를 다 불러왔을 때 호출. 같은 주소를 1분 안에 다시 열면 시각만 고친다.
-    func recordVisit(url: URL, title: String) {
+    func recordVisit(url rawURL: URL, title: String) {
+        // 페이지가 나중에 붙인 추적 파라미터와 주소 속 사용자 정보(아이디·암호)는 기록에 남기지 않는다(12/10 보안 리포트 L6·L12).
+        var url = TrackingParameters.shareable(rawURL)
+        if url.user() != nil, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            parts.user = nil
+            parts.password = nil
+            url = parts.url ?? url
+        }
         guard let context, let scheme = url.scheme, scheme == "https" || scheme == "http",
               let host = url.host() else { return }
         let string = url.absoluteString

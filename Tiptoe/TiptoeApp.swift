@@ -37,6 +37,23 @@ struct TiptoeApp: App {
         _library = State(initialValue: library)
     }
 
+    /// 다른 앱에서 넘어온 링크·파일 열기.
+    private func openIncoming(_ url: URL) {
+        // 파일 앱·공유 시트에서 "Tiptoe로 열기"로 넘어온 PDF·HTML.
+        if url.isFileURL {
+            guard let file = OpenedFiles.importFile(url) else { return }
+            if let store { store.newTab(url: file) } else { pendingURLs.append(file) }
+            return
+        }
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return }
+        // 기본 브라우저 요건: 받은 주소 그대로 연다.
+        if let store {
+            store.newTab(url: url, exact: true)
+        } else {
+            pendingURLs.append(url)
+        }
+    }
+
     private static var hasKeyWindow: Bool {
         UIApplication.shared.connectedScenes.contains { ($0 as? UIWindowScene)?.keyWindow != nil }
     }
@@ -74,19 +91,8 @@ struct TiptoeApp: App {
             }
             // 기본 브라우저일 때 다른 앱에서 넘어온 링크는 새 탭으로 연다.
             .onOpenURL { url in
-                // 파일 앱·공유 시트에서 "Tiptoe로 열기"로 넘어온 PDF·HTML.
-                if url.isFileURL {
-                    guard let file = OpenedFiles.importFile(url) else { return }
-                    if let store { store.newTab(url: file) } else { pendingURLs.append(file) }
-                    return
-                }
-                guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return }
-                // 기본 브라우저 요건: 받은 주소 그대로 연다.
-                if let store {
-                    store.newTab(url: url, exact: true)
-                } else {
-                    pendingURLs.append(url)
-                }
+                // 앱 전체가 잠겨 있으면 잠금을 푼 뒤에 연다(뒤에서 페이지가 열리거나 파일이 복사되지 않게).
+                AppLock.shared.runWhenUnlocked { openIncoming(url) }
             }
         }
         .onChange(of: scenePhase) { oldPhase, phase in
@@ -105,7 +111,12 @@ struct TiptoeApp: App {
                    store?.isShowingPrivateContent == true || store?.selectedTab?.isPrivate == true || AppLock.shared.mode == .whole {
                     PrivacyCover.show()
                 }
-                if phase == .background { AppLock.shared.appDidEnterBackground() }
+                if phase == .background {
+                    AppLock.shared.appDidEnterBackground()
+                    // 시크릿 탭을 보다 내리면 소리를 멈추고(주변에 들리지 않게), 시크릿 탭 미리보기 그림은 메모리에서도 버린다(M8·L7).
+                    if let selected = store?.selectedTab, selected.isPrivate, selected.hasWebView { selected.webView.pauseAllMediaPlayback() }
+                    for tab in store?.tabs ?? [] where tab.isPrivate { tab.forgetSnapshot() }
+                }
                 // 다시 켰을 때 탭 화면에 최신 화면이 보이게 지금 탭을 찍어 둔다.
                 if let tab = store?.selectedTab, oldPhase == .active, phase == .inactive { Task { await tab.captureSnapshot() } }
                 store?.saveNow(full: true)

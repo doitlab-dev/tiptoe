@@ -25,7 +25,8 @@ enum NewTabBackground {
 
     /// 고른 사진을 화면 크기에 맞게 줄여 저장한다. 실패하면 false.
     static func save(_ data: Data) -> Bool {
-        guard let source = UIImage(data: data) else { return false }
+        // 너무 큰 원본(50MB 넘는 사진)은 받지 않는다(메모리, L26).
+        guard data.count <= 50 * 1024 * 1024, let source = UIImage(data: data) else { return false }
         let longest: CGFloat = 2200
         let scale = min(1, longest / max(source.size.width, source.size.height))
         let size = CGSize(width: source.size.width * scale, height: source.size.height * scale)

@@ -41,7 +41,7 @@ struct SearchEngineSettingsView: View {
                 Text("직접 입력")
             } footer: {
                 Text(!draftTemplate.isEmpty && !draftIsValid
-                     ? "https:// (또는 http://)로 시작하고 검색어 자리에 %s가 들어간 주소를 넣어 주세요."
+                     ? "https://로 시작하고(내부망 주소만 http:// 가능) 검색어 자리에 %s가 들어간 주소를 넣어 주세요."
                      : "검색 결과 주소에서 검색어 자리를 %s로 바꿔 넣으세요. 예: https://kagi.com/search?q=%s")
             }
         }

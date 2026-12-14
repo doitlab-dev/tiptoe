@@ -36,7 +36,9 @@ enum BookmarkHTML {
     }
 
     static func parse(_ html: String) -> [Item] {
-        let pattern = #"<DL[^>]*>|</DL>|<H3[^>]*>(.*?)</H3>|<A\s[^>]*?HREF="([^"]*)"[^>]*>(.*?)</A>"#
+        // HREF는 큰따옴표·작은따옴표 모두(대소문자 구분 없음, L25). 너무 큰 입력은 받지 않는다(L24).
+        guard html.utf8.count <= maxBytes else { return [] }
+        let pattern = #"<DL[^>]*>|</DL>|<H3[^>]*>(.*?)</H3>|<A\s[^>]*?HREF=(?:"([^"]*)"|'([^']*)')[^>]*>(.*?)</A>"#
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]) else {
             return []
         }
@@ -55,15 +57,21 @@ enum BookmarkHTML {
                 _ = stack.popLast()
             } else if upper.hasPrefix("<H3"), match.range(at: 1).location != NSNotFound {
                 pendingFolder = unescape(ns.substring(with: match.range(at: 1)))
-            } else if match.range(at: 2).location != NSNotFound {
-                let url = unescape(ns.substring(with: match.range(at: 2)))
-                let title = unescape(ns.substring(with: match.range(at: 3)))
+            } else if match.range(at: 2).location != NSNotFound || match.range(at: 3).location != NSNotFound {
+                let urlRange = match.range(at: 2).location != NSNotFound ? match.range(at: 2) : match.range(at: 3)
+                let url = unescape(ns.substring(with: urlRange))
+                let title = unescape(ns.substring(with: match.range(at: 4)))
                 let path = stack.filter { !$0.isEmpty }
                 items.append(Item(title: title, url: url, folder: path.isEmpty ? nil : path.joined(separator: " / ")))
+                if items.count >= maxItems { break }
             }
         }
-        return items.filter { $0.url.hasPrefix("http://") || $0.url.hasPrefix("https://") }
+        return items.filter { let lower = $0.url.lowercased(); return lower.hasPrefix("http://") || lower.hasPrefix("https://") }
     }
+
+    /// 가져오기 상한: 파일 10MB, 북마크 2만 개(큰 파일로 앱이 멈추지 않게).
+    static let maxBytes = 10 * 1024 * 1024
+    static let maxItems = 20_000
 
     private static func escape(_ s: String) -> String {
         s.replacingOccurrences(of: "&", with: "&amp;")
@@ -73,11 +81,32 @@ enum BookmarkHTML {
     }
 
     private static func unescape(_ s: String) -> String {
-        s.replacingOccurrences(of: "&lt;", with: "<")
+        decodeNumericEntities(s).replacingOccurrences(of: "&lt;", with: "<")
             .replacingOccurrences(of: "&gt;", with: ">")
             .replacingOccurrences(of: "&quot;", with: "\"")
             .replacingOccurrences(of: "&#39;", with: "'")
             .replacingOccurrences(of: "&amp;", with: "&")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// &#39; · &#x27; 같은 숫자 문자 참조를 글자로.
+    private static func decodeNumericEntities(_ s: String) -> String {
+        guard s.contains("&#"), let regex = try? NSRegularExpression(pattern: "&#([xX]?)([0-9A-Fa-f]{1,6});") else { return s }
+        let ns = s as NSString
+        var result = ""
+        var last = 0
+        for match in regex.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
+            result += ns.substring(with: NSRange(location: last, length: match.range.location - last))
+            let hex = !ns.substring(with: match.range(at: 1)).isEmpty
+            let digits = ns.substring(with: match.range(at: 2))
+            if let value = UInt32(digits, radix: hex ? 16 : 10), let scalar = Unicode.Scalar(value) {
+                result.unicodeScalars.append(scalar)
+            } else {
+                result += ns.substring(with: match.range)
+            }
+            last = match.range.location + match.range.length
+        }
+        result += ns.substring(from: last)
+        return result
     }
 }

@@ -57,7 +57,9 @@ final class DownloadManager: NSObject, WKDownloadDelegate {
                 ?? ((repaired as NSString).deletingPathExtension + "." + ext)
         }
         let name = Self.safeFilename(repaired)
-        item.isPDF = response.mimeType?.lowercased() == "application/pdf" || name.lowercased().hasSuffix(".pdf")
+        // 서버가 PDF라고 해도 받은 뒤 실제 내용(%PDF-)을 다시 확인한다(finishNormal·OpenedFiles.importFile, M9).
+        // 이름이 .pdf여야 PDF로 연다(서버가 PDF라고 해도 이름이 .html이면 아님). 받은 뒤 내용도 다시 확인한다.
+        item.isPDF = name.lowercased().hasSuffix(".pdf")
 
         let destination: URL
         do {
@@ -91,9 +93,11 @@ final class DownloadManager: NSObject, WKDownloadDelegate {
     }
 
     func downloadDidFinish(_ download: WKDownload) {
-        guard let item = pending.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        guard var item = pending.removeValue(forKey: ObjectIdentifier(download)) else { return }
         defer { item.onEnd?() }
         guard let file = item.destination else { return }
+        // 이름이나 서버가 PDF라 해도 내용이 PDF가 아니면 웹뷰로 열지 않고 일반 파일로 다룬다(위장 방지).
+        if item.isPDF, !OpenedFiles.isRealPDF(file) { item.isPDF = false }
         if item.isPrivate {
             finishPrivate(file, isPDF: item.isPDF)
         } else {

@@ -97,6 +97,11 @@ enum SettingsSync {
             let remote = cloud.object(forKey: key)
             // 클라우드에 없는 키는 건드리지 않는다(처음 받을 때 로컬 값이 지워지지 않게). 다른 기기에서 지운 키만 지운다.
             if remote == nil && changed == nil { continue }
+            // 받은 값 검사: 검색 주소 틀·홈페이지는 이 기기에서 입력할 때와 같은 규칙을 통과해야 쓴다(I11).
+            if key == SettingsKey.customSearchTemplate, let text = remote as? String, !text.isEmpty, !SearchEngine.isValidTemplate(text) { continue }
+            if key == SettingsKey.homepageURL, let text = remote as? String, !text.isEmpty {
+                guard let url = URL(string: text), let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http", url.host() != nil else { continue }
+            }
             if !isEqual(defaults.object(forKey: key), remote) {
                 defaults.set(remote, forKey: key)
                 if isWaitingForCloud { pulledKeys.insert(key) }

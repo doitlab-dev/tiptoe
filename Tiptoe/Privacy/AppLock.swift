@@ -69,7 +69,19 @@ final class AppLock {
         guard await authenticate(reason: "Tiptoe 잠금을 풀어요") else { return }
         isAppLocked = false
         isPrivateUnlocked = true
+        let actions = afterUnlock
+        afterUnlock.removeAll()
+        for action in actions { action() }
     }
+
+    /// 앱 전체 잠금 중인지(인증할 수 있는 기기에서).
+    var isWholeAppLocked: Bool { mode == .whole && isAppLocked && Self.isAvailable }
+
+    /// 앱 전체가 잠겨 있으면 잠금을 푼 뒤에 한다(다른 앱에서 넘어온 링크·파일: 잠긴 채 뒤에서 열리지 않게, 12/10 보안 리포트 M14).
+    func runWhenUnlocked(_ action: @escaping () -> Void) {
+        if isWholeAppLocked { afterUnlock.append(action) } else { action() }
+    }
+    private var afterUnlock: [() -> Void] = []
 
     /// 잠금 설정 바꾸기. 잠금이 켜져 있으면 어떻게 바꾸든 인증을 먼저 받는다
     /// ("시크릿만 → 앱 전체"로 바꾸며 잠긴 시크릿 탭이 인증 없이 풀리던 것, 12/8 리뷰). 기기 암호가 없으면 인증 없이.
@@ -116,6 +128,7 @@ final class AppLock {
 enum AppLockWindow {
     private static var window: UIWindow?
     static var isShowing: Bool { window != nil }
+    static func isLockWindow(_ candidate: UIWindow) -> Bool { candidate === window }
 
     static func update(show: Bool, isPrivateOnly: Bool, onLeavePrivate: @escaping () -> Void) {
         if !show {

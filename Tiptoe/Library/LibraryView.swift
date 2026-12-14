@@ -84,6 +84,9 @@ struct LibraryView: View {
                 guard case .success(let url) = result else { return }
                 let access = url.startAccessingSecurityScopedResource()
                 defer { if access { url.stopAccessingSecurityScopedResource() } }
+                // 10MB가 넘는 파일은 읽지 않는다(L24).
+                let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                guard size <= BookmarkHTML.maxBytes else { importResult = 0; return }
                 if let html = try? String(contentsOf: url, encoding: .utf8) {
                     importResult = library.importHTML(html)
                 }

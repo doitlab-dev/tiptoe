@@ -181,7 +181,7 @@ struct NewTabPage: View {
             } label: {
                 HStack(spacing: 10) {
                     ProtectionMark(size: 17)
-                    Text("이번 주 \(stats.weekTotal.formatted())개를 막았어요")
+                    Text("이번 주 약 \(stats.weekTotal.formatted())개를 막았어요")
                         .font(.subheadline)
                         .foregroundStyle(.primary)
                     Spacer()

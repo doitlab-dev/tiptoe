@@ -54,6 +54,10 @@ def main():
         "youtube": {"keys": youtube["keys"], "messageKeys": youtube["messageKeys"]},
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
+    # 서명(Ed25519): 앱은 manifest.json.sig가 맞아야 목록을 쓴다. 개인 키는 ~/.config/tiptoe/rules-signing.key
+    import subprocess
+    here = Path(__file__).resolve().parent
+    subprocess.run(["swift", str(here / "sign.swift"), "sign", str(out / "manifest.json")], check=True)
     print(json.dumps({k: v["version"] for k, v in lists.items()}))
 
 

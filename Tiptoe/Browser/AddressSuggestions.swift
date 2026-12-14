@@ -27,16 +27,23 @@ struct AddressSuggestions: View {
     private func handleScanned() {
         guard let text = scannedText?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
         scannedText = nil
-        // 주소면 바로 연다. 아니면(와이파이 암호·OTP·연락처 등) 검색엔진으로 보내기 전에 묻는다.
-        if let url = URL(string: text), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https", url.host() != nil {
-            onOpen(url)
-            return
-        }
         Task {
-            let preview = text.count > 200 ? String(text.prefix(200)) + "…" : text
-            guard await Presenter.confirm(message: "QR 코드 내용:\n\(preview)\n\n\(SearchEngine.current.name)에서 검색할까요?", host: nil),
-                  let url = AddressResolver.resolve(text) else { return }
-            onOpen(url)
+            // 주소 QR: 어디로 가는지 보여 주고 연다(QR 피싱, 12/10 보안 리포트 M21). 사용자 정보(google.com@evil.com)는 떼고 보여 준다.
+            if var parts = URLComponents(string: text), let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
+               let host = parts.host, !host.isEmpty {
+                parts.user = nil
+                parts.password = nil
+                guard let url = parts.url else { return }
+                let shown = url.absoluteString.count > 300 ? String(url.absoluteString.prefix(300)) + "…" : url.absoluteString
+                guard await Presenter.choose(title: url.displayHost ?? host, message: shown, buttons: ["열기"]) == 0 else { return }
+                onOpen(url)
+                return
+            }
+            // 주소가 아닌 QR(와이파이 암호·OTP·연락처 등)은 검색엔진으로 보내지 않는다(M26). 내용 보기와 복사만.
+            let shown = text.count > 1000 ? String(text.prefix(1000)) + "…" : text
+            if await Presenter.choose(title: "QR 코드 내용", message: shown, buttons: ["복사"]) == 0 {
+                UIPasteboard.general.string = text
+            }
         }
     }
 

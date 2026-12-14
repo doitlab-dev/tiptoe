@@ -42,8 +42,21 @@ enum AppDatabase {
             return try? ModelContainer(for: fullSchema, configurations: [ModelConfiguration(url: localURL, cloudKitDatabase: .none)])
         }
         // 2) 동기화를 켰으면 CloudKit으로, 실패하면(iCloud 로그아웃·권한 문제 등) 로컬로 연다.
-        if isSyncEnabled, let container = container(cloudKit: .private(cloudContainerID)) { return container }
-        return container(cloudKit: .none)
+        let made = (isSyncEnabled ? container(cloudKit: .private(cloudContainerID)) : nil) ?? container(cloudKit: .none)
+        excludeLocalStoreFromBackup()
+        return made
+    }
+
+    /// 방문 기록·열린 탭이 든 "이 기기만" 저장소는 기기 백업(iCloud·Finder)에 넣지 않는다(12/10 보안 리포트 M12).
+    /// 북마크(synced.store)는 백업에 남긴다.
+    private static func excludeLocalStoreFromBackup() {
+        for suffix in ["", "-wal", "-shm"] {
+            var url = folder.appending(path: "default.store" + suffix)
+            guard FileManager.default.fileExists(atPath: url.path) else { continue }
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? url.setResourceValues(values)
+        }
     }
 
     private static func container(cloudKit: ModelConfiguration.CloudKitDatabase) -> ModelContainer? {

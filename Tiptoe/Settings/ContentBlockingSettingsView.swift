@@ -1,11 +1,14 @@
 import SwiftUI
 
-/// 설정 > 콘텐츠 차단: 종류별 켜기/끄기, 목록 정보, 출처 표기.
+/// 설정 > 보호: 콘텐츠 차단(광고·추적기·쿠키 배너) + 링크·연결 보호(추적 파라미터·HTTPS·안전한 브라우징), 목록 정보, 출처 표기.
 struct ContentBlockingSettingsView: View {
     @AppStorage(SettingsKey.blockAds) private var blockAds = true
     @AppStorage(SettingsKey.blockTrackers) private var blockTrackers = true
     @AppStorage(SettingsKey.hideCookieBanners) private var hideCookieBanners = true
     @AppStorage(SettingsKey.autoUpdateRules) private var autoUpdate = true
+    @AppStorage(SettingsKey.stripTrackingParameters) private var stripTracking = true
+    @AppStorage(SettingsKey.httpsOnly) private var httpsOnly = true
+    @AppStorage(SettingsKey.safeBrowsing) private var safeBrowsing = true
     @State private var isChecking = false
     private let blocker = ContentBlocker.shared
 
@@ -15,8 +18,17 @@ struct ContentBlockingSettingsView: View {
                 Toggle("광고 차단", isOn: $blockAds)
                 Toggle("추적기 차단", isOn: $blockTrackers)
                 Toggle("쿠키 동의 배너 숨기기", isOn: $hideCookieBanners)
+            } header: {
+                Text("콘텐츠 차단")
             } footer: {
                 Text("바꾼 설정은 다음에 여는 페이지부터 적용돼요. 사이트별로 끄려면 메뉴 > 사이트 보호를 쓰세요.")
+            }
+
+            Section("링크 · 연결") {
+                Toggle("추적 파라미터 제거", isOn: $stripTracking)
+                Toggle("HTTPS 강제", isOn: $httpsOnly)
+                Toggle("안전한 브라우징", isOn: $safeBrowsing)
+                    .onChange(of: safeBrowsing) { BrowserTab.applySafeBrowsingToOpenTabs() }
             }
 
             Section("차단 목록") {
@@ -62,7 +74,8 @@ struct ContentBlockingSettingsView: View {
             .font(.footnote)
             .foregroundStyle(.secondary)
         }
-        .navigationTitle("콘텐츠 차단")
+        .tint(Color.tiptoeAccent)
+        .navigationTitle("보호")
         .onChange(of: blockAds) { blocker.reapplyAll() }
         .onChange(of: blockTrackers) { blocker.reapplyAll() }
         .onChange(of: hideCookieBanners) { blocker.reapplyAll() }

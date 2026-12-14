@@ -18,8 +18,9 @@ enum TrailEraser {
             tabs.closeAllForErase()
             TabSnapshots.removeAll()
         } else {
-            // 탭은 두되 시크릿 세션의 쿠키·사이트 데이터와 시크릿에서 쌓인 흔적도 지운다.
+            // 탭은 두되 시크릿 세션의 쿠키·사이트 데이터와 시크릿에서 쌓인 흔적도 지운다. 탭 미리보기 그림도(L3).
             await BrowserTab.clearPrivateSessionData()
+            TabSnapshots.removeAll()
         }
         library.clearHistory(since: nil)
 

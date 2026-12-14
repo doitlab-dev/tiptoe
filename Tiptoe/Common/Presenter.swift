@@ -6,14 +6,17 @@ import UIKit
 enum Presenter {
     static var topViewController: UIViewController? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let window = scenes.flatMap(\.windows).first(where: \.isKeyWindow) ?? scenes.first?.windows.first
+        // 잠금 창 위에는 띄우지 않는다(잠긴 동안 웹페이지 알림·공유 시트가 보이지 않게, 12/10 보안 리포트 M13).
+        let windows = scenes.flatMap(\.windows).filter { !AppLockWindow.isLockWindow($0) }
+        let window = windows.first(where: \.isKeyWindow) ?? windows.first(where: { !$0.isHidden }) ?? windows.first
         var top = window?.rootViewController
         while let presented = top?.presentedViewController, !presented.isBeingDismissed { top = presented }
         return top
     }
 
     static func present(_ controller: UIViewController) -> Bool {
-        guard let top = topViewController else {
+        // 잠긴 동안에는 띄우지 않는다(공유 시트 등). 기다려야 하는 것은 presentWhenReady를 쓴다.
+        guard !AppLockWindow.isShowing, let top = topViewController else {
             #if DEBUG
             NSLog("[Presenter] no top view controller")
             #endif
@@ -36,6 +39,8 @@ enum Presenter {
     /// 웹페이지가 alert·confirm을 연달아 부르거나 시트가 닫히는 중에 부르면 UIKit이 조용히 거절해, 답을 기다리던
     /// 웹페이지(탭)가 영영 멈췄다(12/8 리뷰). 못 띄우면 false → 호출한 쪽이 취소로 답한다.
     static func presentWhenReady(_ controller: UIViewController) async -> Bool {
+        // 잠금이 풀릴 때까지 기다린다(웹페이지는 그동안 답을 기다린다).
+        while AppLockWindow.isShowing { try? await Task.sleep(for: .milliseconds(300)) }
         for _ in 0..<30 {
             guard let top = topViewController else { return false }
             if top.presentedViewController == nil, !top.isBeingDismissed, !top.isBeingPresented { break }
@@ -85,6 +90,19 @@ enum Presenter {
             alert.addAction(UIAlertAction(title: "확인", style: .default) { [weak alert] _ in
                 done.resume(returning: alert?.textFields?.first?.text ?? "")
             })
+            Task { if await !presentWhenReady(alert) { done.resume(returning: nil) } }
+        }
+    }
+
+    /// 버튼 여러 개 중 하나를 고르게 한다(마지막 버튼은 취소). 고른 버튼 번호, 취소면 nil.
+    static func choose(title: String, message: String, buttons: [String]) async -> Int? {
+        await withCheckedContinuation { (raw: CheckedContinuation<Int?, Never>) in
+            let done = ResumeOnce(raw)
+            let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+            for (index, button) in buttons.enumerated() {
+                alert.addAction(UIAlertAction(title: button, style: .default) { _ in done.resume(returning: index) })
+            }
+            alert.addAction(UIAlertAction(title: "취소", style: .cancel) { _ in done.resume(returning: nil) })
             Task { if await !presentWhenReady(alert) { done.resume(returning: nil) } }
         }
     }

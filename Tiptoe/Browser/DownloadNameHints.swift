@@ -27,7 +27,7 @@ final class DownloadNameHints: NSObject, WKScriptMessageHandler {
           if (t && t.length < 300) { texts.push(t); }
         }
         if (document.title) { texts.push(document.title); }
-        try { window.webkit.messageHandlers.\(handlerName).postMessage(texts.slice(0, 40)); } catch (_) {}
+        try { window.webkit.messageHandlers.\(handlerName).postMessage({ texts: texts.slice(0, 40), trusted: e.isTrusted === true }); } catch (_) {}
       };
       document.addEventListener('click', pick, true);
     })();
@@ -44,8 +44,10 @@ final class DownloadNameHints: NSObject, WKScriptMessageHandler {
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let webView = message.webView, let tab = tabs.object(forKey: webView),
-              let texts = message.body as? [String] else { return }
+              let body = message.body as? [String: Any], let texts = body["texts"] as? [String] else { return }
         tab.lastClickTexts = (texts, Date())
+        // 앱 열기 승인용: 사람이 실제로 누른(isTrusted) 메인 프레임 클릭만. 광고 iframe·스크립트가 만든 클릭은 제외(1.0.5 리뷰, H4).
+        if body["trusted"] as? Bool == true, message.frameInfo.isMainFrame { tab.lastUserTapAt = Date() }
     }
 
     /// 힌트 글자들에서 `.ext`로 끝나는 파일 이름을 찾는다. 물음표만 있는 이름은 버린다.

@@ -35,7 +35,22 @@ enum YouTubeAds {
       if (!/(^|\\.)(youtube\\.com|youtube-nocookie\\.com)$/.test(h)) return;
       const KEYS = \(keysJSON);
       const MESSAGE_KEYS = \(messageKeysJSON);
-      const MARKS = KEYS.map((k) => '"' + k + '"').concat(MESSAGE_KEYS);
+      const MARKS = KEYS.map((k) => '"' + k + '"').concat(MESSAGE_KEYS, ['"adClientParams"', '"adSlotRenderer"']);
+      // 쇼츠: 다음 영상 목록(reel_watch_sequence의 entries)에 광고가 영상처럼 끼워져 온다(12/14 사용자 보고).
+      // uBlock의 `json-prune entries.[-].command.reelWatchEndpoint.adClientParams.isAd`와 같이 광고 항목만 뺀다.
+      const isReelAd = (e) => {
+        if (!e || typeof e !== 'object') return false;
+        if (e.adSlotRenderer) return true;
+        const p = e.command && e.command.reelWatchEndpoint && e.command.reelWatchEndpoint.adClientParams;
+        return !!(p && p.isAd);
+      };
+      const pruneReels = (o) => {
+        const r = o.response;
+        const lists = [o, o.reelWatchSequenceResponse, r, r && r.reelWatchSequenceResponse].filter((x) => x && Array.isArray(x.entries));
+        for (const l of lists) {
+          if (l.entries.some(isReelAd)) l.entries = l.entries.filter((e) => !isReelAd(e));
+        }
+      };
       const clean = (o) => {
         if (!o || typeof o !== 'object') return false;
         let hit = false;
@@ -49,6 +64,7 @@ enum YouTubeAds {
         if (!o || typeof o !== 'object' || depth > 3) return o;
         if (Array.isArray(o)) { for (const x of o) prune(x, depth + 1); return o; }
         clean(o);
+        pruneReels(o);
         if (o.playerResponse) clean(o.playerResponse);
         if (o.response && o.response.playerResponse) clean(o.response.playerResponse);
         return o;

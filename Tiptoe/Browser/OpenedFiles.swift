@@ -24,6 +24,12 @@ enum OpenedFiles {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
 
+        // 열 수 있는 문서(PDF·HTML)만 받는다. PDF라고 하면 실제로 PDF인지(%PDF-) 확인한다:
+        // HTML을 .pdf로 위장해 웹뷰로 열리게 하는 것을 막는다(12/10 보안 리포트 M10).
+        let ext = source.pathExtension.lowercased()
+        guard supportedExtensions.contains(ext) else { return nil }
+        if ext == "pdf", !isRealPDF(source) { return nil }
+
         let folder = root.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         let name = source.lastPathComponent.isEmpty ? "document" : source.lastPathComponent
         let destination = folder.appending(path: name)
@@ -40,6 +46,17 @@ enum OpenedFiles {
         // 시스템이 Documents/Inbox에 넣어 준 사본은 바로 지운다(앱 안에 문서가 쌓이지 않게).
         if isInInbox(source) { try? FileManager.default.removeItem(at: source) }
         return destination
+    }
+
+    /// 이름이 .pdf이고, 파일이 PDF 머리글(%PDF-)로 시작하는지(앞의 빈칸·BOM만 허용).
+    /// 앞부분 아무 데나 %PDF-를 넣은 HTML(<!-- %PDF-1.4 -->)을 PDF로 보지 않게(12/10 재리뷰).
+    static func isRealPDF(_ file: URL) -> Bool {
+        guard file.pathExtension.lowercased() == "pdf", let handle = try? FileHandle(forReadingFrom: file) else { return false }
+        defer { try? handle.close() }
+        var head = (try? handle.read(upToCount: 64)) ?? Data()
+        if head.starts(with: [0xEF, 0xBB, 0xBF]) { head.removeFirst(3) }
+        while let first = head.first, first == 0x20 || first == 0x09 || first == 0x0A || first == 0x0D || first == 0x00 { head.removeFirst() }
+        return head.starts(with: Data("%PDF-".utf8))
     }
 
     /// 이 앱이 받아 둔 문서인지. file:// 주소 중 이것만 열어 준다.
@@ -107,8 +124,13 @@ enum OpenedFiles {
 
 extension URL {
     /// 주소창에 보여 줄 이름: 웹 주소는 호스트, 받은 문서는 파일 이름.
+    /// 주소창에 보일 호스트. 국제 도메인은 ASCII(punycode, xn--)로 보여 준다: 키릴 문자 а로 만든 аpple.com 같은
+    /// 가짜 주소를 진짜와 구분하게(12/10 보안 리포트 M20). 퍼센트 인코딩된 그대로(%D0%B0…)도 보이지 않게 한다.
     var displayHost: String? {
         if isFileURL { return lastPathComponent }
-        return host()
+        // 풀어 쓴 호스트에 ASCII가 아닌 글자가 있으면(퍼센트 인코딩으로 들어온 аpple.com 등) 인코딩된 그대로 보여 준다.
+        let decoded = host(percentEncoded: false)
+        if let decoded, decoded.unicodeScalars.contains(where: { !$0.isASCII }) { return host(percentEncoded: true) }
+        return decoded
     }
 }

@@ -187,7 +187,10 @@ struct MenuSheet: View {
                 Text("사이트 보호")
                     .foregroundStyle(.primary)
                 Spacer()
-                if blocker.isPreparing {
+                if blocker.failure != nil {
+                    // 차단 목록 준비에 실패하면 차단 없이 열리고 있다는 걸 바로 보이게(12/10 보안 리포트 M5).
+                    Text("오류").foregroundStyle(.orange)
+                } else if blocker.isPreparing {
                     ProgressView().controlSize(.small)
                     Text("준비 중").foregroundStyle(.secondary)
                 } else {

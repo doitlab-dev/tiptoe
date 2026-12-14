@@ -41,6 +41,27 @@ final class BrowserTab: NSObject, Identifiable {
     @ObservationIgnored var lastClickTexts: (texts: [String], at: Date)?
     /// 이 탭을 새 창으로 연 탭 (Gmail 첨부파일처럼 새 창에서 내려받을 때 연 탭의 힌트를 쓴다).
     @ObservationIgnored weak var openerTab: BrowserTab?
+    /// 사람이 메인 프레임을 마지막으로 누른 시각(`DownloadNameHints`). 누른 뒤 스크립트가 이어 가는 앱 전환(인증 요청 → 앱)을
+    /// 허용하는 데만 쓰고, 한 번 쓰면 지운다(한 번 누름으로 앱 하나만).
+    @ObservationIgnored var lastUserTapAt: Date?
+    /// 페이지가 연 새 창일 때, 창을 연 순간의 부모 탭 누름 시각. 첫 이동에 한 번만 쓴다(부모의 나중 누름을 빌리지 않게).
+    @ObservationIgnored var inheritedTapAt: Date?
+    /// 주소창 등으로 누름 기록을 지운 횟수. 앱 열기를 기다리는 사이 지웠으면 되돌리지 않는다.
+    @ObservationIgnored private var tapResetCount = 0
+
+    /// 방금(3초 안) 사람이 누른 동작에서 시작된 이동인지. 쓰면 지운다.
+    fileprivate func consumeRecentTap() -> Bool {
+        let at = lastUserTapAt ?? inheritedTapAt
+        guard let at, Date().timeIntervalSince(at) < 3 else { return false }
+        lastUserTapAt = nil
+        inheritedTapAt = nil
+        return true
+    }
+
+    fileprivate func hasRecentTap() -> Bool {
+        guard let at = lastUserTapAt ?? inheritedTapAt else { return false }
+        return Date().timeIntervalSince(at) < 3
+    }
     /// 스크롤 중에 들어온 고정 메뉴 상태. 스크롤이 끝나면 적용한다.
     @ObservationIgnored private var pendingFixedBars: (top: Bool, bottom: Bool)?
 
@@ -75,6 +96,9 @@ final class BrowserTab: NSObject, Identifiable {
     var pendingAppURL: URL?
     /// 앱 열기를 요청한 사이트 (카드가 떠 있는 동안 페이지가 바뀌어도 이 사이트만 허용 목록에 넣는다).
     @ObservationIgnored private(set) var pendingAppOrigin: String?
+    @ObservationIgnored private var pendingAppSourceIsMainFrame = true
+    /// 스크립트가 새 창을 연 시각들(최근 10초, 탭 폭탄 방지).
+    @ObservationIgnored fileprivate var scriptWindowTimes: [Date] = []
     /// 데스크톱 사이트 요청 여부.
     private(set) var requestsDesktopSite = false
     /// 요소 숨기기 모드: nil이면 꺼짐. 켜져 있고 selection이 nil이면 아직 고르지 않음.
@@ -161,6 +185,9 @@ final class BrowserTab: NSObject, Identifiable {
             // 부모 탭과 공유하면 한쪽의 사이트별 예외가 다른 쪽을 덮어쓰므로 새로 만든다.
             given.userContentController = WKUserContentController()
             Self.installScripts(in: given.userContentController)
+            // 부모에서 물려받은 설정이라도 보안 설정은 다시 정한다(L20). 저장소(일반/시크릿)는 WebKit이 부모 것을 그대로 준다.
+            given.preferences.isFraudulentWebsiteWarningEnabled = SettingsKey.bool(SettingsKey.safeBrowsing)
+            given.preferences.javaScriptCanOpenWindowsAutomatically = false
             resolved = given
         } else {
             resolved = Self.makeConfiguration(isPrivate: isPrivate)
@@ -212,27 +239,40 @@ final class BrowserTab: NSObject, Identifiable {
     /// 시크릿 탭에서 "이 사이트는 항상 허용"한 호스트 (기기에 남기지 않고 세션이 끝나면 버린다).
     private static var privateAppOpenHosts: Set<String> = []
 
-    private static func allowAppOpen(for host: String, isPrivate: Bool) {
+    /// "다시 묻지 않기"는 사이트 + 앱 스킴 단위로 기억한다(12/10 보안 리포트 H4: 한 번 허용한 사이트가
+    /// 다른 앱 스킴(결제·전화 등)까지 묻지 않고 여는 일이 없게). 예전 형식(호스트만)은 쓰지 않는다.
+    private static func appOpenKey(host: String, scheme: String) -> String { host.lowercased() + "|" + scheme.lowercased() }
+
+    private static func allowAppOpen(for host: String, scheme: String, isPrivate: Bool) {
+        let key = appOpenKey(host: host, scheme: scheme)
         if isPrivate {
-            privateAppOpenHosts.insert(host)
+            privateAppOpenHosts.insert(key)
             return
         }
-        var hosts = UserDefaults.standard.stringArray(forKey: SettingsKey.appOpenAllowedHosts) ?? []
-        if !hosts.contains(host) { hosts.append(host) }
-        UserDefaults.standard.set(hosts, forKey: SettingsKey.appOpenAllowedHosts)
+        var keys = (UserDefaults.standard.stringArray(forKey: SettingsKey.appOpenAllowedHosts) ?? []).filter { $0.contains("|") }
+        if !keys.contains(key) { keys.append(key) }
+        UserDefaults.standard.set(keys, forKey: SettingsKey.appOpenAllowedHosts)
     }
 
-    private static func isAppOpenAllowed(for host: String?, isPrivate: Bool) -> Bool {
+    private static func isAppOpenAllowed(for host: String?, scheme: String, isPrivate: Bool) -> Bool {
         guard let host, !host.isEmpty else { return false }
-        if isPrivate, privateAppOpenHosts.contains(host) { return true }
-        return (UserDefaults.standard.stringArray(forKey: SettingsKey.appOpenAllowedHosts) ?? []).contains(host)
+        let key = appOpenKey(host: host, scheme: scheme)
+        if isPrivate, privateAppOpenHosts.contains(key) { return true }
+        return (UserDefaults.standard.stringArray(forKey: SettingsKey.appOpenAllowedHosts) ?? []).contains(key)
     }
 
-    /// 흔적 지우기(탭 유지): 열린 시크릿 탭은 그대로 두고 시크릿 저장소의 데이터와 세션 기억만 지운다.
+    /// 시크릿 탭 미리보기 그림을 버린다(앱을 내릴 때).
+    func forgetSnapshot() {
+        if isPrivate { snapshot = nil }
+    }
+
+    /// 흔적 지우기(탭 유지)·데이터 관리 모두 지우기: 열린 시크릿 탭은 그대로 두고 시크릿 저장소의 데이터와 세션 기억만 지운다.
     static func clearPrivateSessionData() async {
         privateAppOpenHosts.removeAll()
         HTTPSUpgrade.clearPrivateSession()
         FaviconLoader.shared.clearPrivateSession()
+        SiteSettings.shared.clearPrivateSession()
+        HiddenElements.shared.clearPrivateSession()
         await privateDataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
     }
 
@@ -252,6 +292,8 @@ final class BrowserTab: NSObject, Identifiable {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = isPrivate ? privateDataStore : .default()
         configuration.preferences.isFraudulentWebsiteWarningEnabled = SettingsKey.bool(SettingsKey.safeBrowsing)
+        // 의도를 분명히: JavaScript는 켜고(사이트별 끄기는 이동할 때 정한다), 사용자 동작 없는 팝업은 막는다(L23).
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.upgradeKnownHostsToHTTPS = SettingsKey.bool(SettingsKey.httpsOnly)
         // 영상은 화면 안에서 재생하고, 사용자가 누르기 전에는 자동 재생하지 않는다.
         // (인라인 재생이 꺼져 있으면 유튜브 피드 미리보기가 전체 화면으로 튀어나온다.)
@@ -322,6 +364,10 @@ final class BrowserTab: NSObject, Identifiable {
         pendingRestore = nil
         upgradedFromHTTP = nil
         exactURL = exact ? url : nil
+        // 주소창·북마크·홈페이지로 여는 주소는 페이지를 누른 것과 무관하다: 직전 누름으로 앱이 열리지 않게 지운다(1.0.5 리뷰).
+        lastUserTapAt = nil
+        inheritedTapAt = nil
+        tapResetCount += 1
         // 다른 주소로 가면 이전 페이지의 확인 카드는 치운다.
         if pendingAppURL != nil { pendingAppURL = nil; pendingAppOrigin = nil }
         if httpsFailedURL != nil { httpsFailedURL = nil }
@@ -444,6 +490,8 @@ final class BrowserTab: NSObject, Identifiable {
     func setTopColor(_ color: UIColor) {
         guard Self.usesObscuredInsets, hasWebView else { return }
         webView.underPageBackgroundColor = color
+        // 상태바 뒤(웹뷰 밖)도 이 색으로. 로딩이 끝나기 전에도 바로 칠한다.
+        pageColor = color
     }
 
     /// 마지막으로 정한 바 자리. 웹뷰가 화면에 붙기 전(크기 0)에 넣은 값은 적용되지 않아, 붙은 뒤·페이지를 열 때 다시 넣는다.
@@ -463,7 +511,24 @@ final class BrowserTab: NSObject, Identifiable {
         covered.top += max(0, min(safe.top, safe.top - frame.minY))
         covered.bottom += max(0, min(safe.bottom, frame.maxY - (window.bounds.height - safe.bottom)))
         if webView.obscuredContentInsets == covered { return }
+        // 맨 위에 있던 페이지는 위쪽 덮인 곳이 바뀐 뒤에도 맨 위에 둔다. 페이지를 연 뒤에 상태바 몫이 들어오면
+        // 스크롤 위치가 그만큼 밀려, 유튜브 영상 화면에서 머리글이 잘리고 제목이 영상 밑에 가려졌다(12/14 사용자 보고, iPhone 13).
+        let topChanged = webView.obscuredContentInsets.top != covered.top
+        let topDelta = abs(webView.obscuredContentInsets.top - covered.top)
+        let wasAtTop = abs(scrollView.contentOffset.y + scrollView.adjustedContentInset.top) <= 2 && !scrollView.isTracking
+            && scrollView.refreshControl?.isRefreshing != true
         webView.obscuredContentInsets = covered
+        if topChanged, wasAtTop {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.hasWebView, !self.isShutDown else { return }
+                let sv = self.webView.scrollView
+                let top = -sv.adjustedContentInset.top
+                // 아래로 밀린 경우만(당겨서 새로고침·위쪽 튕김 중인 음수 쪽은 건드리지 않음).
+                guard !sv.isTracking, !sv.isDragging, !sv.isDecelerating, sv.refreshControl?.isRefreshing != true,
+                      sv.contentOffset.y > top + 1, sv.contentOffset.y <= top + topDelta + 2 else { return }
+                sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: top), animated: false)
+            }
+        }
         #if DEBUG
         NSLog("[Obscured] %@ bottom=%.0f safe=%.0f frame=%.0f", url?.host() ?? "-", covered.bottom, window.safeAreaInsets.bottom, webView.frame.height)
         #endif
@@ -541,7 +606,9 @@ final class BrowserTab: NSObject, Identifiable {
         guard let host = url?.host(),
               let result = try? await webView.callAsyncJavaScript(
                 "return window.__tpk ? [window.__tpk.selector(), window.__tpk.label()] : null", contentWorld: ElementPicker.world),
-              let pair = result as? [Any], let selector = pair.first as? String, !selector.isEmpty else { return }
+              let pair = result as? [Any], let selector = pair.first as? String, !selector.isEmpty,
+              // 숨길 요소 선택자는 CSS 규칙에 그대로 들어가므로 규칙을 깨거나 덧붙이는 글자({ } ; < @)는 받지 않는다(L18).
+              selector.count <= 1000, selector.rangeOfCharacter(from: CharacterSet(charactersIn: "{};<@\\")) == nil else { return }
         let label = pair.count > 1 ? (pair[1] as? String ?? "") : ""
         _ = try? await webView.callAsyncJavaScript(ElementPicker.hideNowScript, arguments: ["selector": selector], contentWorld: .page)
         HiddenElements.shared.add(selector, label: label, host: host, isPrivate: isPrivate)
@@ -610,8 +677,15 @@ final class BrowserTab: NSObject, Identifiable {
     /// 확인 카드에서 "앱 열기"를 눌렀을 때.
     func openPendingApp(rememberForSite: Bool) {
         guard let url = pendingAppURL else { return }
-        if rememberForSite, let host = pendingAppOrigin {
-            Self.allowAppOpen(for: host, isPrivate: isPrivate)
+        // 카드가 뜬 뒤 다른 사이트로 옮겼으면 열지 않는다(L22).
+        if let origin = pendingAppOrigin, let current = self.url?.host(), SiteSettings.siteKey(current) != SiteSettings.siteKey(origin),
+           pendingAppSourceIsMainFrame {
+            pendingAppURL = nil
+            pendingAppOrigin = nil
+            return
+        }
+        if rememberForSite, let host = pendingAppOrigin, let scheme = url.scheme {
+            Self.allowAppOpen(for: host, scheme: scheme, isPrivate: isPrivate)
         }
         pendingAppURL = nil
         pendingAppOrigin = nil
@@ -688,6 +762,12 @@ final class BrowserTab: NSObject, Identifiable {
         syncState()
         if changed { markStateChanged() }
         if urlChanged, !webView.isLoading { scheduleSPAVisit() }
+        // 주소만 바뀌는 이동(SPA)으로 다른 사이트가 되면 이전 페이지의 앱 열기 요청은 버린다(L22).
+        if urlChanged, pendingAppURL != nil, let origin = pendingAppOrigin, let host = url?.host(),
+           SiteSettings.siteKey(host) != SiteSettings.siteKey(origin), pendingAppSourceIsMainFrame {
+            pendingAppURL = nil
+            pendingAppOrigin = nil
+        }
     }
 
     /// 주소만 바뀌는 페이지 이동(SPA, history.pushState)은 "다 불러옴" 알림이 오지 않아 방문 기록이 빠졌다.
@@ -732,7 +812,13 @@ extension BrowserTab: WKNavigationDelegate {
         if navigationAction.shouldPerformDownload { return (.download, preferences) }
         // file://은 웹 브라우징에서 열지 않는다(앱 안 파일 노출 방지). "Tiptoe로 열기"로 받은 문서만 예외.
         if scheme == "file" { return (OpenedFiles.contains(target) ? .allow : .cancel, preferences) }
-        let webSchemes: Set<String> = ["http", "https", "about", "data", "blob", "javascript"]
+        // data:·javascript: 로 화면 전체를 바꾸는 이동은 막는다(가짜 로그인 페이지 등, 12/10 보안 리포트 M16).
+        // 프레임 안의 data:와 data: 주소 다운로드는 그대로 둔다.
+        let topLevel = navigationAction.targetFrame?.isMainFrame != false
+        if topLevel && (scheme == "javascript" || (scheme == "data" && !navigationAction.shouldPerformDownload)) {
+            return (.cancel, preferences)
+        }
+        let webSchemes: Set<String> = ["http", "https", "about", "data", "blob"]
         if !webSchemes.contains(scheme) {
             handleExternal(target, action: navigationAction)
             return (.cancel, preferences)
@@ -742,6 +828,10 @@ extension BrowserTab: WKNavigationDelegate {
         // (여기서 다시 불러오면 새 탭 대신 지금 탭이 바뀐다.)
         guard let targetFrame = navigationAction.targetFrame else { return (.allow, preferences) }
         let isMainFrame = targetFrame.isMainFrame
+        // 링크를 직접 눌러 가는 이동은 그 누름을 다 쓴 것으로 본다: 이어지는 주소 정리(rewrite)·서버 리다이렉트·
+        // 도착한 다른 사이트의 자동 이동이 그 누름으로 앱을 열지 못하게(오늘 리뷰).
+        if isMainFrame, navigationAction.navigationType == .linkActivated { lastUserTapAt = nil; inheritedTapAt = nil }
+        if isMainFrame, await openAsUniversalLink(target, action: navigationAction) { return (.cancel, preferences) }
         if isMainFrame, let rewritten = rewrite(target, for: navigationAction) {
             #if DEBUG
             NSLog("[NavTiming] rewrite %@ -> %@", target.absoluteString, rewritten.absoluteString)
@@ -773,6 +863,54 @@ extension BrowserTab: WKNavigationDelegate {
         return (.allow, preferences)
     }
 
+    /// 유니버설 링크(앱이 등록한 https 주소): 사용자가 눌러 다른 사이트로 넘어갈 때, 그 주소를 맡은 앱이 있으면 앱으로 연다.
+    /// WKWebView는 Safari와 달리 스스로 앱을 열지 않아서, 모바일 신분증·은행 인증처럼 웹에서 앱으로 넘기는 단계가
+    /// 웹페이지로만 열리고 앱이 뜨지 않았다(12/14 사용자 보고: 행안부 모바일 신분증, 하나은행).
+    /// 범위는 Safari보다 좁게: 버튼을 누른 뒤 사이트가 스크립트로 넘기는 이동(인증 흐름)만 앱으로 연다.
+    /// 사용자가 링크를 직접 누른 이동은 웹에서 연다(앱이 깔린 유튜브·쇼핑 링크마다 앱으로 튀지 않게, 12/14 결정).
+    /// 같은 사이트 안의 이동, 뒤로·새로고침, 사용자가 누르지 않은 이동도 건드리지 않는다.
+    private func openAsUniversalLink(_ target: URL, action: WKNavigationAction) async -> Bool {
+        // 유니버설 링크는 https만. 시크릿 탭은 로그인된 앱으로 넘기지 않는다(시크릿에서 본 링크가 앱에 남지 않게).
+        guard !isPrivate, exactURL == nil, target.scheme?.lowercased() == "https", let host = target.host()?.lowercased() else { return false }
+        switch action.navigationType {
+        case .backForward, .reload, .formResubmitted, .linkActivated: return false
+        default: break
+        }
+        // 유니버설 링크는 GET 주소로만 열린다. POST 폼 제출을 앱에 넘기면 본문이 서버에 가지 않는다(오늘 리뷰).
+        if let method = action.request.httpMethod, method.uppercased() != "GET" { return false }
+        // 방금(3초 안) 메인 프레임에서 누른 버튼 뒤 스크립트가 이어 간 이동만. 광고 iframe의 이동은 제외.
+        // 새 창은 페이지를 아직 열지 않은 첫 이동만 연 쪽의 누름을 쓴다(창 안 하위 프레임이 쓰지 못하게).
+        let fromNewWindow = wasOpenedByPage && (url == nil || url?.absoluteString == "about:blank")
+        guard action.sourceFrame.isMainFrame || fromNewWindow, hasRecentTap() else { return false }
+        // 같은 호스트 안의 이동은 웹에서 계속(Safari와 같이 호스트 단위. Apple TN3155: 앱 전환은 다른 서브도메인으로).
+        // 새 창은 아직 주소가 없으므로 연 탭의 주소로 본다.
+        let from = (action.sourceFrame.request.url?.host() ?? url?.host() ?? openerTab?.url?.host())?.lowercased()
+        if let from, from == host { return false }
+        // 앱에 넘기는 주소에서도 추적 파라미터는 뺀다(웹으로 열 때와 같게).
+        var handoff = target
+        if SettingsKey.bool(SettingsKey.stripTrackingParameters), let cleaned = TrackingParameters.clean(target) { handoff = cleaned }
+        // 앱을 여는 동안 겹쳐 온 다른 이동이 같은 누름을 쓰지 못하게 먼저 소비한다.
+        // 맡은 앱이 없어 웹으로 계속 가면 돌려놓는다(인증 중간 주소를 거쳐 실제 앱 주소로 가는 흐름).
+        let savedTap = (lastUserTapAt, inheritedTapAt)
+        let resetCount = tapResetCount
+        _ = consumeRecentTap()
+        let opened = await UIApplication.shared.open(handoff, options: [.universalLinksOnly: true])
+        guard !isShutDown else { return opened }
+        if !opened, resetCount == tapResetCount, lastUserTapAt == nil, inheritedTapAt == nil { (lastUserTapAt, inheritedTapAt) = savedTap }
+        #if DEBUG
+        NSLog("[UniversalLink] %@ → %@", target.absoluteString, opened ? "app" : "web")
+        #endif
+        if opened { closeIfBlankPopup() }
+        return opened
+    }
+
+    /// 페이지가 연 새 창이 웹 페이지를 하나도 열지 않은 채 앱으로 넘어갔으면 남은 빈 탭을 닫는다(바로 그 탭으로 넘어가지 않게 먼저 표시).
+    private func closeIfBlankPopup() {
+        guard wasOpenedByPage, url == nil || url?.absoluteString == "about:blank" else { return }
+        becameDownload = true
+        onRequestClose?(self)
+    }
+
     private static func sameAddress(_ a: URL, _ b: URL) -> Bool {
         func key(_ url: URL) -> String {
             let path = url.path().isEmpty ? "/" : url.path()
@@ -796,6 +934,12 @@ extension BrowserTab: WKNavigationDelegate {
         }
 
         var result = target
+        // https://google.com@evil.com 처럼 앞에 다른 주소를 넣어 속이는 사용자 정보는 떼어 낸다(M20).
+        if target.user() != nil, var parts = URLComponents(url: target, resolvingAgainstBaseURL: false) {
+            parts.user = nil
+            parts.password = nil
+            if let stripped = parts.url { result = stripped }
+        }
         if SettingsKey.bool(SettingsKey.stripTrackingParameters) {
             // 추적용 중간 주소(google.com/url?q= 등)와 AMP 뷰어 주소는 실제 주소로, 그다음 추적 파라미터를 지운다.
             if let inner = LinkUnwrapper.unwrap(result) { result = inner }
@@ -823,12 +967,21 @@ extension BrowserTab: WKNavigationDelegate {
         // 새 창(target=_blank, targetFrame 없음)은 링크를 누른 프레임(sourceFrame)으로 판단한다:
         // 광고 같은 하위 프레임의 새 창 링크가 확인 카드를 건너뛰지 않게.
         let isMainFrame = action.targetFrame?.isMainFrame ?? action.sourceFrame.isMainFrame
-        let userTapped = action.navigationType == .linkActivated && isMainFrame
+        // 버튼을 누른 뒤 스크립트가 앱 주소로 보내는 경우(인증 요청 → 앱 열기)도 사람이 누른 것으로 본다:
+        // 메인 프레임이 보낸 이동이고, 3초 안에 사람이 메인 프레임을 누른 경우만. 한 번 누름으로 한 번만(1.0.5 리뷰, H4).
+        // 전화·문자·FaceTime·메일은 스크립트가 보낸 경우 항상 확인 카드를 거친다(누른 링크만 바로).
+        let sensitive: Set<String> = ["tel", "sms", "facetime", "facetime-audio", "mailto"]
+        let fromMainFrame = action.sourceFrame.isMainFrame
+        let userTapped = isMainFrame && fromMainFrame
+            && (action.navigationType == .linkActivated
+                || (!isPrivate && !sensitive.contains(target.scheme?.lowercased() ?? "") && consumeRecentTap()))
         let origin = action.sourceFrame.request.url?.host() ?? url?.host()
-        if userTapped || Self.isAppOpenAllowed(for: origin, isPrivate: isPrivate) {
+        if userTapped || Self.isAppOpenAllowed(for: origin, scheme: target.scheme ?? "", isPrivate: isPrivate) {
             UIApplication.shared.open(target)
+            closeIfBlankPopup()
         } else {
             pendingAppOrigin = origin
+            pendingAppSourceIsMainFrame = action.sourceFrame.isMainFrame
             pendingAppURL = target
         }
     }
@@ -987,7 +1140,7 @@ extension BrowserTab: WKNavigationDelegate {
         guard [NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest, NSURLAuthenticationMethodNTLM].contains(method) else {
             return (.performDefaultHandling, nil)
         }
-        guard challenge.previousFailureCount < 3,
+        guard challenge.previousFailureCount < 3, await dialogAllowed(),
               let login = await Presenter.login(host: challenge.protectionSpace.host, realm: challenge.protectionSpace.realm) else {
             return (.cancelAuthenticationChallenge, nil)
         }
@@ -1006,8 +1159,14 @@ extension BrowserTab: WKNavigationDelegate {
         if navigationResponse.isForMainFrame { return .download }
         // 하위 프레임(숨은 iframe)의 다운로드는 방금(5초 안) 사용자가 뭔가 눌렀을 때만 받는다:
         // 옛 사이트의 iframe 다운로드는 살리고, 광고 프레임이 저절로 파일을 내려받게 하는 건 막는다.
-        if let click = lastClickTexts, Date().timeIntervalSince(click.at) < 5 { return .download }
-        return .cancel
+        guard let click = lastClickTexts, Date().timeIntervalSince(click.at) < 5 else { return .cancel }
+        // 다른 사이트(광고·숨은 프레임)에서 오는 파일은 아무 데나 누른 직후라도 한 번 묻는다(12/10 보안 리포트 M19).
+        let fileHost = navigationResponse.response.url?.host()
+        if let fileHost, let pageHost = url?.host(), SiteSettings.siteKey(fileHost) != SiteSettings.siteKey(pageHost) {
+            let name = navigationResponse.response.suggestedFilename ?? "파일"
+            guard await Presenter.confirm(message: "\(fileHost)에서 ‘\(name)’을 내려받을까요?", host: pageHost) else { return .cancel }
+        }
+        return .download
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
@@ -1048,6 +1207,11 @@ extension BrowserTab: WKNavigationDelegate {
         if code == NSURLErrorCancelled { return }
         // WebKit 102(정책 변경으로 중단): 우리가 주소를 고쳐 다시 보내거나 다운로드로 바뀐 경우라 실패가 아니다(12/8 리뷰).
         if (error as NSError).domain == "WebKitErrorDomain", code == 102 { return }
+        // 인증서 오류(가로채기 의심)에는 "HTTP로 계속"을 권하지 않는다(12/10 보안 리포트 M4).
+        let certificateErrors: Set<Int> = [NSURLErrorServerCertificateHasBadDate, NSURLErrorServerCertificateUntrusted,
+                                            NSURLErrorServerCertificateHasUnknownRoot, NSURLErrorServerCertificateNotYetValid,
+                                            NSURLErrorClientCertificateRejected, NSURLErrorClientCertificateRequired]
+        if certificateErrors.contains(code) { upgradedFromHTTP = nil; return }
         if let original = upgradedFromHTTP, let failedHost, failedHost == original.host() {
             upgradedFromHTTP = nil
             httpsFailedURL = original
@@ -1068,8 +1232,21 @@ extension BrowserTab: WKUIDelegate {
             if scheme != "file", scheme != "javascript" { handleExternal(target, action: navigationAction) }
             return nil
         }
+        // data: 주소를 새 창으로 띄우는 것도 막는다(M16과 같은 이유).
+        if navigationAction.request.url?.scheme?.lowercased() == "data" { return nil }
+        // 링크를 누르지 않았는데 스크립트가 여는 새 창은 10초에 3개까지만(탭 폭탄 방지, 12/10 보안 리포트 M18).
+        if navigationAction.navigationType != .linkActivated {
+            let now = Date()
+            scriptWindowTimes = scriptWindowTimes.filter { now.timeIntervalSince($0) < 10 }
+            guard scriptWindowTimes.count < 3 else { return nil }
+            scriptWindowTimes.append(now)
+        } else {
+            // 링크를 직접 눌러 연 새 창은 누름을 물려주지 않는다(그 창의 이동은 앱으로 넘기지 않음, 유니버설 링크 참고).
+            lastUserTapAt = nil
+        }
         return onRequestNewTab?(configuration, self)
     }
+
 
     // MARK: 링크 길게 누르기 메뉴
     // 기본 메뉴(열기·복사·공유·이미지 저장 등)는 그대로 두고, 링크면 위에 Tiptoe 항목을 얹는다:
@@ -1119,8 +1296,21 @@ extension BrowserTab: WKUIDelegate {
     // MARK: 웹페이지 대화상자 (alert · confirm · prompt)
     // 구현하지 않으면 WebKit이 바로 취소해서 "정말 삭제할까요?" 같은 확인이 조용히 실패한다.
 
+    /// 시크릿 탭이 잠긴 동안(시크릿만 잠금) 띄우려는 대화상자는 잠금이 풀릴 때까지 기다린다.
+    /// 잠금 화면에서 "일반 탭으로"를 눌러 인증 없이 빠져나가면 띄우지 않고 취소한다(시크릿 사이트·내용 노출 방지, 12/10 재리뷰).
+    private func dialogAllowed() async -> Bool {
+        guard isPrivate else { return true }
+        let lock = AppLock.shared
+        while lock.mode == .privateOnly, !lock.isPrivateUnlocked, AppLock.isAvailable {
+            if !AppLockWindow.isShowing || isShutDown { return false }
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+        return !isShutDown
+    }
+
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo) async {
+        guard await dialogAllowed() else { return }
         await Presenter.alert(message: message, host: frame.securityOrigin.host)
     }
 
@@ -1129,20 +1319,34 @@ extension BrowserTab: WKUIDelegate {
         #if DEBUG
         NSLog("[Dialog] confirm: %@", message)
         #endif
+        guard await dialogAllowed() else { return false }
         return await Presenter.confirm(message: message, host: frame.securityOrigin.host)
     }
 
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String,
                  defaultText: String?, initiatedByFrame frame: WKFrameInfo) async -> String? {
-        await Presenter.prompt(message: prompt, defaultText: defaultText, host: frame.securityOrigin.host)
+        guard await dialogAllowed() else { return nil }
+        return await Presenter.prompt(message: prompt, defaultText: defaultText, host: frame.securityOrigin.host)
     }
 
     // MARK: 카메라·마이크
-    /// 안전한(https) 사이트의 요청만 iOS 확인을 거쳐 허용하고, http 페이지·다른 사이트 프레임의 요청은 거절한다.
+    /// 안전한(https) 사이트의 요청만 iOS 확인을 거쳐 허용하고, http 페이지·http 페이지 안 프레임의 요청은 거절한다.
+    /// 다른 사이트 프레임도 묻는다: 카드 발급·계좌 개설의 신분증 촬영은 인증 업체 iframe에서 카메라를 켠다
+    /// (12/14 사용자 보고 — 예전엔 거절해서 카메라가 안 켜졌다). 페이지가 iframe에 `allow="camera"`를 줘야
+    /// WebKit이 여기까지 묻는다(권한 정책). 다른 사이트 프레임은 카메라만 허용하고 마이크는 거절한다.
     func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
                  initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision {
-        guard origin.protocol == "https" else { return .deny }
-        if !frame.isMainFrame, origin.host != webView.url?.host() { return .deny }
+        // 잠긴 시크릿 탭이 띄우는 권한 창은 잠금이 풀릴 때까지 기다린다(대화상자와 같게).
+        guard origin.protocol.lowercased() == "https", await dialogAllowed() else { return .deny }
+        // 같은 출처 = 호스트와 포트가 같을 때(https 기본 포트는 0·443 둘 다로 온다).
+        func port(_ p: Int?) -> Int { (p == nil || p == 0) ? 443 : p! }
+        let sameOrigin = webView.url?.scheme?.lowercased() == "https"
+            && origin.host.lowercased() == webView.url?.host()?.lowercased()
+            && port(origin.port) == port(webView.url?.port)
+        if !frame.isMainFrame, !sameOrigin {
+            // 다른 사이트 프레임은 카메라만(신분증 촬영). 마이크는 계속 거절한다(1.0.5 리뷰).
+            guard type == .camera, webView.url?.scheme?.lowercased() == "https" else { return .deny }
+        }
         return .prompt
     }
 }

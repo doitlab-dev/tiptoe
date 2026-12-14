@@ -8,7 +8,10 @@ struct BrowserView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     /// iPad 넓은 화면의 왼쪽 탭 사이드바를 보이는지(기억).
     @AppStorage("ipad.sidebarVisible") private var sidebarVisible = true
-    private var showsSidebar: Bool { sizeClass == .regular && sidebarVisible }
+    /// iPad 넓은 화면인지. iPhone Pro Max·Plus도 가로로 돌리면 regular가 되는데, 그때 사이드바가 튀어나와
+    /// 웹 화면 폭이 갑자기 줄고(영상 전체 화면에서 돌아올 때 포함) 탭 버튼이 사이드바 토글로 바뀌었다(12/14 사용자 보고).
+    private var isWideiPad: Bool { sizeClass == .regular && UIDevice.current.userInterfaceIdiom == .pad }
+    private var showsSidebar: Bool { isWideiPad && sidebarVisible }
     @AppStorage(SettingsKey.appearance) private var appearance: Appearance = .system
 
     private var wantsDark: Bool {
@@ -38,7 +41,7 @@ struct BrowserView: View {
                 if let tab = store.selectedTab {
                     // BrowserScreen은 탭이 바뀌어도 같은 화면을 유지한다(안의 웹뷰 틀도 유지 — 터치 중 교체 크래시 방지).
                     BrowserScreen(tab: tab, store: store) {
-                        if sizeClass == .regular {
+                        if isWideiPad {
                             // iPad: 탭 버튼은 사이드바를 보이고 숨긴다.
                             showsPrivateTabs = tab.isPrivate
                             withAnimation(.snappy) { sidebarVisible.toggle() }
@@ -193,7 +196,13 @@ struct BrowserScreen: View {
             // 대신 바 높이만큼 스크롤 여백(contentInset)을 줘서 페이지 끝·고정 메뉴가 바에 가려지지 않게 한다.
             // 단, 그쪽 끝에 고정 메뉴가 있는 페이지(유튜브 하단 탭 등)는 바 앞에서 끝낸다(공개 API로는 고정 요소를 올릴 수 없음).
             WebViewHost(webView: tab.webView)
-                .ignoresSafeArea(.container, edges: BrowserTab.usesObscuredInsets ? .vertical : (underBar ? (barPosition == .bottom ? .bottom : .top) : []))
+                // 바 쪽 끝만 화면 끝까지 깐다. 반대쪽(하단 바일 때 상태바)까지 깔면 iOS 26 실기기에서 페이지 맨 위가 상태바 높이만큼
+                // 고정 머리글 밑으로 밀려 잘렸다(12/14 사용자 보고, iPhone 13: 유튜브·머리글 있는 사이트 전부. iOS 27 시뮬레이터는 정상).
+                // 상태바 뒤는 아래 .background의 페이지 맨 위 색으로 채운다(Safari가 맨 위에서 보이는 모습과 같게).
+                .ignoresSafeArea(.container, edges: underBar ? (barPosition == .bottom ? .bottom : .top) : [])
+                // 키보드가 올라와도 웹뷰 크기는 그대로 둔다(Safari처럼). 키보드는 WebKit이 직접 피한다.
+                // 웹뷰를 줄이면 페이지가 다시 배치되며 유튜브 검색창이 닫히고 뒤의 쇼츠가 눌렸다(12/14 사용자 보고).
+                .ignoresSafeArea(.keyboard)
 
             if isBlank {
                 NewTabPage(tab: tab, store: store,
@@ -242,6 +251,9 @@ struct BrowserScreen: View {
                 if !layoutHidesSpace && !hasCards { expandedBarHeight = $0 }
             }
         }
+        // 웹페이지 입력칸의 키보드일 때는 바를 키보드 위로 올리지 않는다(Safari처럼 키보드 뒤에 둔다).
+        // 올리면 바가 입력칸·검색 결과를 덮는다. 주소를 입력할 때만 바가 키보드 위로 온다.
+        .ignoresSafeArea(.keyboard, edges: isEditingAddress ? [] : .bottom)
         .onChange(of: barHidesSpace, initial: true) { _, hides in
             if !tab.isUserScrolling { settledHidesSpace = hides }
         }
@@ -371,7 +383,7 @@ struct BrowserScreen: View {
                 case "data": DataManagementView()
                 case "privacy": PrivacyPolicyView()
                 case "licenses": LicensesView()
-                case "newtabsettings": NewTabSettingsView()
+                case "newtabsettings": TabSettingsView(currentURL: tab.url)
                 case "homepage": HomepageSettingsView(currentURL: tab.url)
                 case "search": SearchEngineSettingsView()
                 default: AboutTiptoeView(version: "0.1.0 (1)")

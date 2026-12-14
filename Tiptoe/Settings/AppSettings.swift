@@ -23,7 +23,6 @@ enum SettingsKey {
     static let httpsOnly = "settings.httpsOnly"
     static let safeBrowsing = "settings.safeBrowsing"
     static let backgroundPlayback = "settings.backgroundPlayback"
-    static let askBeforeOpeningApps = "settings.askBeforeOpeningApps"
     static let closePrivateTabsOnExit = "settings.closePrivateTabsOnExit"
     static let appOpenAllowedHosts = "settings.appOpenAllowedHosts"
     static let newTabBehavior = "settings.newTabBehavior"
@@ -83,7 +82,9 @@ enum SearchEngine: String, CaseIterable, Identifiable {
     static func isValidTemplate(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
         guard trimmed.contains("%s"), let url = URL(string: trimmed.replacingOccurrences(of: "%s", with: "test")),
-              let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http", url.host() != nil else { return false }
+              let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http", let host = url.host() else { return false }
+        // 검색어가 평문으로 가지 않게 http는 내부망(내 SearXNG 등)에서만 허용한다(L4).
+        if scheme == "http" { return MainActor.assumeIsolated { HTTPSUpgrade.isLocal(host.lowercased()) } }
         return true
     }
 

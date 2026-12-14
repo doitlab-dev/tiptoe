@@ -16,11 +16,19 @@ struct AppOpenCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("다른 앱으로 이동할까요?")
                         .font(.body.weight(.semibold))
-                    // 실제로 요청한 곳(광고 프레임 등)을 보여 준다. "다시 묻지 않기"도 이 출처에 저장된다.
-                    Text("\(tab.pendingAppOrigin ?? tab.url?.host() ?? "이 페이지")에서 설치된 앱을 열려고 해요")
+                    // 실제로 요청한 곳(광고 프레임 등)과 열려는 곳(앱 스킴·주소)을 보여 준다(12/10 보안 리포트 H4).
+                    // "다시 묻지 않기"는 이 출처 + 이 앱 스킴에만 저장된다.
+                    Text("\(tab.pendingAppOrigin ?? tab.url?.host() ?? "이 페이지")에서 다른 앱을 열려고 해요")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
+                    if let target = tab.pendingAppURL {
+                        Text(Self.describe(target))
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                    }
                 }
             }
 
@@ -49,7 +57,7 @@ struct AppOpenCard: View {
             .buttonStyle(.plain)
 
             Toggle(isOn: $remember) {
-                Text("이 사이트는 다시 묻지 않기")
+                Text("이 사이트에서 이 앱은 다시 묻지 않기")
                     .font(.footnote)
             }
             .toggleStyle(CheckboxToggleStyle())
@@ -59,6 +67,12 @@ struct AppOpenCard: View {
         .padding(.horizontal, 10)
         // 다른 요청으로 카드가 다시 뜨면 체크를 풀어 둔다.
         .onChange(of: tab.pendingAppURL) { remember = false }
+    }
+
+    /// 열려는 곳: 스킴과 그 뒤 앞부분(결제·전화·문자처럼 무엇을 하려는지 보이게). 너무 길면 자른다.
+    static func describe(_ url: URL) -> String {
+        let text = url.absoluteString.removingPercentEncoding ?? url.absoluteString
+        return text.count > 90 ? String(text.prefix(90)) + "…" : text
     }
 }
 

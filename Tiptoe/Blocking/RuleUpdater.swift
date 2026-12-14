@@ -20,6 +20,9 @@ enum RuleUpdater {
         return URL(string: "https://doitlab.dev/products/tiptoe/rules/")!
     }
     static let manifestName = "manifest.json"
+    /// manifest 서명(Ed25519) 확인용 공개 키. 개인 키는 개발자 컴퓨터에만 있다(tools/blocklists/sign.swift).
+    /// 서버나 전송 구간이 뚫려도 이 키로 서명되지 않은 목록은 쓰지 않는다(12/10 보안 리포트 H2).
+    static let signingPublicKey = "Nova8GwClpqbixfvncjNOwZDJdfzuSUYNCXsu5louHQ="
     private static let checkInterval: TimeInterval = 24 * 3600
 
     struct Manifest: Codable {
@@ -160,12 +163,24 @@ enum RuleUpdater {
     private static func update() async throws -> Bool {
         let (data, response) = try await session.data(from: baseURL.appending(path: manifestName))
         guard (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 64 * 1024 else { return false }
+        // 서명 확인: manifest.json.sig가 개발자 키로 만든 서명이어야 한다.
+        let (sigData, sigResponse) = try await session.data(from: baseURL.appending(path: manifestName + ".sig"))
+        guard (sigResponse as? HTTPURLResponse)?.statusCode == 200, sigData.count <= 1024,
+              let sigText = String(data: sigData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let signature = Data(base64Encoded: sigText),
+              let keyData = Data(base64Encoded: signingPublicKey),
+              let publicKey = try? Curve25519.Signing.PublicKey(rawRepresentation: keyData),
+              publicKey.isValidSignature(signature, for: data) else {
+            throw URLError(.secureConnectionFailed)
+        }
         let manifest = try JSONDecoder().decode(Manifest.self, from: data)
         #if DEBUG
         NSLog("[RuleUpdater] manifest schema=%d lists=%d", manifest.schema, manifest.lists.count)
         #endif
         guard manifest.schema == 1 else { return false }
         let previous = savedManifest
+        // 되돌리기 방지: 이미 받은 것보다 오래된 manifest는 쓰지 않는다(옛 목록으로 되돌리는 공격, M24).
+        if let previous, versionStamp(manifest.published ?? "") < versionStamp(previous.published ?? "") { return false }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 
         // 파일 이름은 정해진 것만(경로 조작·manifest 덮어쓰기 방지).

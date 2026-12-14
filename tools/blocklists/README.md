@@ -51,3 +51,13 @@ python3 -I tools/blocklists/convert.py --out Tiptoe/ContentRules \
 4. 유튜브 광고가 다시 보이면 uBlock 필터의 youtube json-prune 항목을 보고 `youtube.json`의 키만 고쳐 2~3을 한다(앱 업데이트 없이 반영).
 
 시험: DEBUG 빌드에 `-rulesBaseURL http://127.0.0.1:8765/ -rules.lastChecked 0`을 주고 `python3 -m http.server 8765`로 묶음 폴더를 띄운다.
+
+## 원본 목록 점검 (12/10 보안 리포트 M25)
+
+원본 목록(EasyList 등)은 매번 최신을 받으므로, 원본이 변조되면 그대로 들어올 수 있다. 갱신할 때마다:
+
+1. 변환 결과의 규칙 수를 `metadata.json`의 이전 값과 비교한다(크게 줄면 멈추고 확인).
+2. 예외 규칙(`ignore-previous-rules`) 수를 비교한다: `python3 -c "import json;print(sum(r['action']['type']=='ignore-previous-rules' for r in json.load(open('Tiptoe/ContentRules/privacy.json'))))"` — 크게 늘었으면 새 예외를 훑어본다.
+3. 받은 원본 파일의 sha256을 커밋 메시지에 남긴다(나중에 무엇을 넣었는지 추적).
+
+원격 갱신 묶음은 `publish.py`가 manifest에 Ed25519 서명(`manifest.json.sig`)을 붙인다. 개인 키 `~/.config/tiptoe/rules-signing.key`가 없으면 묶음을 만들 수 없다. 키를 잃어버리면 `sign.swift keygen`으로 새로 만들고 `RuleUpdater.signingPublicKey`를 바꾼 앱 업데이트가 필요하다.

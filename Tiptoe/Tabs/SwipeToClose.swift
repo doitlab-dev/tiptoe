@@ -1,19 +1,24 @@
 import SwiftUI
 
-/// 탭 카드(카드형)를 왼쪽으로 밀면 카드가 옆으로 비켜나고, 카드 자리 밑에 깔린 빨간 "닫기" 칸이 드러난다(목록형 줄과 같은 방식, 12/1 사용자 요청).
+/// 탭 카드(카드형)를 왼쪽으로 밀면 카드가 옆으로 비켜나고, 카드 자리 밑에 깔린 "그룹"·빨간 "닫기" 칸이 드러난다(목록형 줄과 같은 방식, 12/1 사용자 요청).
 /// 버튼을 눌러야 닫힌다(밀기만으로는 닫지 않음: 밀다가 탭이 열리거나 실수로 닫히는 것 방지, 11/30 사용자 피드백).
 /// - 한 번에 카드 하나만 열린다(`openID`). 비켜난 카드를 누르거나 오른쪽으로 밀면 원래대로.
 /// - 빨간 칸은 카드 자리 안에서만 보이게 잘라 옆 카드를 가리지 않는다.
 /// - 버튼·가림막은 항상 붙여 두고 투명도·히트 테스트로만 바꾼다(터치 중 뷰를 붙이고 떼지 않음, CLAUDE.md).
 /// 목록형은 `SwipeActionRow`.
-struct SwipeToRevealClose: ViewModifier {
+struct SwipeToRevealClose<Picker: View>: ViewModifier {
     let id: UUID
     @Binding var openID: UUID?
     var gate: SwipeGate?
     /// 빨간 칸 높이(카드의 미리보기 그림 높이). nil이면 전체 높이. 아래 제목 줄 뒤까지 빨갛게 깔리지 않게.
     var revealHeight: CGFloat?
+    /// "그룹" 버튼을 닫기 옆에 둘지(시크릿 탭은 그룹이 없다). 12/14 사용자 요청: 묶기는 밀기 버튼으로.
+    var showsGroupAction = false
     let onClose: () -> Void
+    /// 그룹 팝오버 내용. 인자로 받는 `dismiss`를 부르면 팝오버가 닫힌다.
+    @ViewBuilder var groupPicker: (_ dismiss: @escaping () -> Void) -> Picker
 
+    @State private var showsPicker = false
     /// 카드가 비켜난 거리(음수).
     @State private var offset: CGFloat = 0
     /// 가로 밀기로 인정된 제스처의 시작 위치. nil = 아직 가로 밀기가 아님.
@@ -23,7 +28,7 @@ struct SwipeToRevealClose: ViewModifier {
     @State private var isClosing = false
     @GestureState private var isTouching = false
 
-    /// 이만큼 밀면 닫기 칸이 다 드러난다.
+    /// 이만큼 밀면 버튼 칸이 다 드러난다. 그룹 버튼은 닫기 위에 쌓는다(카드가 좁아 옆으로 두면 카드가 다 밀려난다).
     private let revealDistance: CGFloat = 84
 
     private var isOpen: Bool { openID == id && !isClosing }
@@ -74,33 +79,63 @@ struct SwipeToRevealClose: ViewModifier {
                 withAnimation(.smooth(duration: 0.3)) { offset = 0 }
             }
         }
+        // 그룹을 고르거나 팝오버를 닫으면 카드를 제자리로.
+        .onChange(of: showsPicker) { _, shown in
+            if !shown { setOpen(false) }
+        }
         .accessibilityAction(named: "탭 닫기", closeAnimated)
+        .accessibilityActions {
+            if showsGroupAction {
+                Button("그룹으로 이동") {
+                    // 팝오버가 버튼을 가리키도록 카드를 먼저 비킨다.
+                    setOpen(true)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { showsPicker = true }
+                }
+            }
+        }
     }
 
     /// 카드 밑에 깔린 빨간 칸. 오른쪽 끝에 "닫기".
     private var closeBackground: some View {
-        RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .fill(Color.red)
+        // 그룹 버튼이 있으면 위 절반은 보라, 아래는 빨강(더 당겨도 그룹 칸 옆으로 빨간 띠가 비치지 않게).
+        VStack(spacing: 0) {
+            if showsGroupAction { Color.tiptoeAccent }
+            Color.red
+        }
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .overlay(alignment: .trailing) {
-                Button(action: closeAnimated) {
-                    VStack(spacing: 4) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 15, weight: .bold))
-                        Text("닫기")
-                            .font(.subheadline.weight(.semibold))
+                VStack(spacing: 0) {
+                    if showsGroupAction {
+                        actionButton("그룹", systemImage: "folder") { showsPicker = true }
+                            .popover(isPresented: $showsPicker, arrowEdge: .top) {
+                                groupPicker { showsPicker = false }
+                                    .presentationCompactAdaptation(.popover)
+                            }
                     }
-                    .foregroundStyle(.white)
-                    .frame(width: revealDistance)
-                    .frame(maxHeight: .infinity)
-                    .contentShape(Rectangle())
+                    actionButton("닫기", systemImage: "xmark", action: closeAnimated)
                 }
-                .buttonStyle(.plain)
                 .opacity(progress)
                 .allowsHitTesting(isOpen)
             }
             // 카드 모서리 틈으로 빨간색이 비치지 않게 밀 때만 보인다.
             .opacity(offset < 0 ? 1 : 0)
             .accessibilityHidden(true)
+    }
+
+    private func actionButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 15, weight: .bold))
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+            }
+            .foregroundStyle(.white)
+            .frame(width: revealDistance)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private var swipe: some Gesture {
@@ -170,8 +205,15 @@ private struct SlotClip: Shape {
 }
 
 extension View {
+    func swipeToRevealClose<Picker: View>(id: UUID, openID: Binding<UUID?>, gate: SwipeGate?, revealHeight: CGFloat? = nil,
+                                          showsGroupAction: Bool = false, onClose: @escaping () -> Void,
+                                          @ViewBuilder groupPicker: @escaping (_ dismiss: @escaping () -> Void) -> Picker) -> some View {
+        modifier(SwipeToRevealClose(id: id, openID: openID, gate: gate, revealHeight: revealHeight,
+                                    showsGroupAction: showsGroupAction, onClose: onClose, groupPicker: groupPicker))
+    }
+
     func swipeToRevealClose(id: UUID, openID: Binding<UUID?>, gate: SwipeGate?, revealHeight: CGFloat? = nil,
                             onClose: @escaping () -> Void) -> some View {
-        modifier(SwipeToRevealClose(id: id, openID: openID, gate: gate, revealHeight: revealHeight, onClose: onClose))
+        swipeToRevealClose(id: id, openID: openID, gate: gate, revealHeight: revealHeight, onClose: onClose) { _ in EmptyView() }
     }
 }

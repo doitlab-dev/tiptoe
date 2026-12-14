@@ -223,17 +223,36 @@ final class TabStore {
 
     /// 드래그 앤 드롭: 탭을 다른 탭 앞으로 옮기고, 그 탭의 그룹으로 들어간다.
     @discardableResult
-    func moveTab(id: UUID, before targetID: UUID) -> Bool {
+    /// - Parameter keepGroup: 그룹이 섞여 보이는 화면(카드형 "전체")에서 순서만 바꿀 때. 끈 탭의 그룹을 그대로 둔다.
+    func moveTab(id: UUID, before targetID: UUID, keepGroup: Bool = false) -> Bool {
         guard id != targetID,
               let from = tabs.firstIndex(where: { $0.id == id }),
               let target = tab(id: targetID),
               tabs[from].isPrivate == target.isPrivate else { return false }
         let movingForward = from < (tabs.firstIndex(where: { $0.id == targetID }) ?? 0)
         let moving = tabs.remove(at: from)
-        moving.groupID = target.groupID
+        if !keepGroup { moving.groupID = target.groupID }
         let targetIndex = tabs.firstIndex(where: { $0.id == targetID }) ?? tabs.count
         // 뒤쪽 탭 위에 놓으면 그 뒤로(앞으로 옮길 때만 그 앞). 예전엔 늘 "앞"이라 바로 다음 자리·맨 끝으로 못 옮겼다(12/8 리뷰).
         tabs.insert(moving, at: movingForward ? min(targetIndex + 1, tabs.count) : targetIndex)
+        scheduleSave()
+        return true
+    }
+
+    /// 같은 그룹(시크릿은 시크릿끼리) 안에서 옆 탭과 자리를 바꾼다(탭 메뉴의 앞으로·뒤로 옮기기).
+    /// 끌어서 놓기를 모르거나 잘 안 될 때도 순서를 바꿀 수 있게(12/14 사용자 보고: 드래그가 안 됨).
+    func neighborInGroup(of tab: BrowserTab, offset: Int) -> BrowserTab? {
+        let list = tabs.filter { $0.isPrivate == tab.isPrivate && (tab.isPrivate || $0.groupID == tab.groupID) }
+        guard let index = list.firstIndex(where: { $0.id == tab.id }), list.indices.contains(index + offset) else { return nil }
+        return list[index + offset]
+    }
+
+    @discardableResult
+    func moveTabWithinGroup(id: UUID, offset: Int) -> Bool {
+        guard let tab = tab(id: id), let neighbor = neighborInGroup(of: tab, offset: offset),
+              let a = tabs.firstIndex(where: { $0.id == tab.id }),
+              let b = tabs.firstIndex(where: { $0.id == neighbor.id }) else { return false }
+        tabs.swapAt(a, b)
         scheduleSave()
         return true
     }
@@ -257,6 +276,9 @@ final class TabStore {
             let child = BrowserTab(isPrivate: opener.isPrivate, groupID: opener.groupID, configuration: configuration)
             child.wasOpenedByPage = true
             child.openerTab = opener
+            // 창을 연 순간의 누름만 넘긴다(부모의 나중 누름을 빌리지 않게). 부모 쪽 기록은 여기서 쓴 것으로 친다.
+            child.inheritedTapAt = opener.lastUserTapAt
+            opener.lastUserTapAt = nil
             self.insert(child, after: opener, select: false)
             // 링크를 누른 터치가 끝난 뒤에 탭을 바꾼다 (터치 도중 화면 교체 크래시 방지).
             let openerID = opener.id

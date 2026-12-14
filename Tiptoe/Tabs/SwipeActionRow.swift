@@ -76,6 +76,11 @@ struct SwipeActionRow<Content: View, Picker: View>: View {
                 if dragStart != nil { dragStart = nil; gate?.swipeEnded() }
             }
             .onChange(of: openID) { _, newID in
+                // 밖에서 열어 달라고 한 경우(DEBUG -swipeOpen 화면 확인용).
+                if newID == id, offset == 0, dragStart == nil, !isRemoving {
+                    withAnimation(.snappy(duration: 0.25)) { offset = -revealWidth }
+                    return
+                }
                 // 다른 줄이 열리면 이 줄은 닫는다.
                 guard newID != id, offset != 0, !isRemoving else { return }
                 withAnimation(.snappy(duration: 0.25)) { offset = 0 }
