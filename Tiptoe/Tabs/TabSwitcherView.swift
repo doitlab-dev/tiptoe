@@ -39,6 +39,16 @@ struct TabSwitcherView: View {
     @State private var isNamingGroup = false
     @State private var tabForNewGroup: BrowserTab?
     @State private var renamingGroupID: UUID?
+    /// 지금 끌고 있는 탭. 끄는 동안 다른 탭 위에 올라가면 바로 그 자리로 옮겨 보여 준다(12/15 사용자: 놓을 때까지 안 움직여 불완전해 보임).
+    @State private var draggingTabID: UUID?
+    /// 방금 자리를 바꾼 탭. 바꾼 뒤 그 탭이 손가락 밑으로 밀려 들어와 다시 바뀌며 왔다 갔다 하지 않게,
+    /// 다른 탭으로 넘어갈 때까지는 이 탭과 다시 바꾸지 않는다(12/15 UI 테스트).
+    @State private var lastSwapTargetID: UUID?
+    @State private var lastSwapAt = Date.distantPast
+    /// 끌기를 시작한 시각. 취소된 끌기의 기록이 남아 나중의 다른 끌기(외부 글자 등)에 쓰이지 않게 오래된 건 무시한다.
+    @State private var dragStartedAt = Date.distantPast
+    /// 목록형에서 밀어서 "그룹"을 누른 탭(그룹 고르기 창).
+    @State private var groupPickTab: BrowserTab?
 
     private var visibleTabs: [BrowserTab] { store.tabs(isPrivate: showsPrivate) }
 
@@ -121,6 +131,7 @@ struct TabSwitcherView: View {
         VStack(spacing: 0) {
             if !showsPrivate { chipBar }
             ScrollView {
+              VStack(spacing: 0) {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 16) {
                     ForEach(cardTabs) { tab in
                         TabCard(tab: tab, isSelected: tab.id == store.selectedID) { open(tab) } onClose: { if swipeGate.allowsTap { closeTab(tab) } }
@@ -136,12 +147,22 @@ struct TabSwitcherView: View {
                             .dropDestination(for: String.self) { items, _ in
                                 // "전체"는 그룹이 섞여 보이므로 순서만 바꾸고 그룹은 그대로(오늘 리뷰). 그룹 칩 화면은 같은 그룹끼리.
                                 drop(items, before: tab, keepGroup: true)
-                            }
+                            } isTargeted: { hover($0, over: tab, keepGroup: true) }
                     }
                 }
+                // 마지막 카드 아래 빈 곳: 여기에 놓으면 맨 끝으로(예전엔 아무 일도 없어서 맨 뒤로 보내기 어려웠다).
+                Color.clear
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 160)
+                    .contentShape(Rectangle())
+                    .dropDestination(for: String.self) { items, _ in
+                        dropAtEnd(items, of: cardTabs)
+                    } isTargeted: { targeted in
+                        if targeted { moveDraggedToEnd(of: cardTabs) }
+                    }
+              }
                 .padding(.horizontal, 16)
                 .padding(.top, 4)
-                .padding(.bottom, 24)
                 .animation(.snappy(duration: 0.25), value: cardTabs.map(\.id))
             }
         }
@@ -218,37 +239,95 @@ struct TabSwitcherView: View {
         }
     }
 
+    /// 목록형: iOS 기본 목록. 길게 누르면 줄 자체가 들려 같은 그룹 안에서 순서를 바꾸고(나머지 줄이 비켜남),
+    /// 그룹 이동·닫기는 밀기 버튼으로 한다(12/16 사용자: 끌기 동작이 부자연스러움 → 다른 그룹으로 넘어가며 줄이 튀던 방식 대신).
     private var listContent: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
+        List {
+            Section {
                 searchField
-                if searching {
-                    rowsCard(searchResults)
-                        .padding(.top, 10)
-                } else if showsPrivate {
-                    rowsCard(visibleTabs)
-                        .padding(.top, 10)
-                } else {
-                    ForEach(store.groups) { group in
-                        let tabs = store.tabs(in: group.id)
-                        sectionHeader(group: group, count: tabs.count)
-                        if !group.isCollapsed && !tabs.isEmpty {
-                            rowsCard(tabs)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+            if searching {
+                Section { ForEach(searchResults) { listRow($0) } }
+            } else if showsPrivate {
+                let tabs = visibleTabs
+                Section {
+                    ForEach(tabs) { listRow($0) }
+                        .onMove { store.reorder(tabs.map(\.id), from: $0, to: $1) }
+                }
+            } else {
+                ForEach(store.groups) { group in
+                    let tabs = store.tabs(in: group.id)
+                    Section {
+                        if !group.isCollapsed {
+                            ForEach(tabs) { listRow($0) }
+                                .onMove { store.reorder(tabs.map(\.id), from: $0, to: $1) }
                         }
+                    } header: {
+                        sectionHeader(group: group, count: tabs.count)
                     }
-                    let loose = store.tabs(in: nil)
-                    if !loose.isEmpty || !store.groups.isEmpty {
+                }
+                let loose = store.tabs(in: nil)
+                if !loose.isEmpty || !store.groups.isEmpty {
+                    Section {
+                        ForEach(loose) { listRow($0) }
+                            .onMove { store.reorder(loose.map(\.id), from: $0, to: $1) }
+                    } header: {
                         sectionHeader(group: nil, count: loose.count)
-                        if !loose.isEmpty { rowsCard(loose) }
                     }
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 24)
-            .animation(.snappy(duration: 0.25), value: visibleTabs.map(\.id))
-            .animation(.snappy(duration: 0.25), value: store.groups)
         }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .environment(\.defaultMinListRowHeight, 56)
         .scrollDismissesKeyboard(.immediately)
+        .animation(.snappy(duration: 0.25), value: store.groups)
+        .confirmationDialog("그룹으로 이동", isPresented: Binding(get: { groupPickTab != nil }, set: { if !$0 { groupPickTab = nil } }),
+                            titleVisibility: .visible, presenting: groupPickTab) { tab in
+            ForEach(store.groups.filter { $0.id != tab.groupID }) { group in
+                Button(group.name) { moveFromList(tab, to: group.id) }
+            }
+            if tab.groupID != nil {
+                Button("그룹에서 빼기") { moveFromList(tab, to: nil) }
+            }
+            Button("새 그룹…") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { beginNewGroup(moving: tab) }
+            }
+            Button("취소", role: .cancel) {}
+        }
+    }
+
+    /// 목록형 한 줄: 밀면 닫기·그룹 버튼(기본 목록 방식).
+    private func listRow(_ tab: BrowserTab) -> some View {
+        TabRow(tab: tab, isSelected: tab.id == store.selectedID, showsDivider: false,
+               onOpen: { open(tab) }, onClose: { closeTab(tab) })
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color(.secondarySystemGroupedBackground))
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                Button("닫기", role: .destructive) { closeTab(tab) }
+                if !tab.isPrivate {
+                    Button("그룹") { groupPickTab = tab }
+                        .tint(Color.tiptoeAccent)
+                }
+            }
+            // 끌 수 없는 환경(VoiceOver 등)에서도 순서를 바꿀 수 있게.
+            .accessibilityActions {
+                if store.neighborInGroup(of: tab, offset: -1) != nil {
+                    Button("앞으로 옮기기") { _ = withAnimation(.snappy) { store.moveTabWithinGroup(id: tab.id, offset: -1) } }
+                }
+                if store.neighborInGroup(of: tab, offset: 1) != nil {
+                    Button("뒤로 옮기기") { _ = withAnimation(.snappy) { store.moveTabWithinGroup(id: tab.id, offset: 1) } }
+                }
+            }
+    }
+
+    private func moveFromList(_ tab: BrowserTab, to groupID: UUID?) {
+        guard store.tabs.contains(where: { $0.id == tab.id }), groupID.map({ store.group($0) != nil }) ?? true else { return }
+        let moved = withAnimation(.snappy(duration: 0.25)) { store.moveTab(id: tab.id, toGroup: groupID) }
+        if moved { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
     }
 
     private var searchField: some View {
@@ -259,6 +338,8 @@ struct TabSwitcherView: View {
                 .autocorrectionDisabled()
             if searching {
                 Button("지우기", systemImage: "xmark.circle.fill") { searchText = "" }
+                    // 목록(List) 줄 안이라 plain이 아니면 줄 어디를 눌러도 이 버튼이 눌린다(12/16 리뷰).
+                    .buttonStyle(.plain)
                     .labelStyle(.iconOnly)
                     .foregroundStyle(.tertiary)
             }
@@ -316,44 +397,9 @@ struct TabSwitcherView: View {
                     .strokeBorder(Color.tiptoeAccent, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
             }
         }
-        .padding(.top, 12)
         .contentShape(Rectangle())
-        .dropDestination(for: String.self) { items, _ in
-            dropToGroup(items, group?.id)
-        } isTargeted: { setTarget($0, group?.id) }
-    }
-
-    private func rowsCard(_ tabs: [BrowserTab]) -> some View {
-        VStack(spacing: 0) {
-            ForEach(tabs) { tab in
-                SwipeActionRow(id: tab.id, openID: $swipedTabID,
-                               showsGroupAction: !tab.isPrivate,
-                               onClose: { closeTab(tab) }, gate: swipeGate) { close in
-                    TabRow(tab: tab, isSelected: tab.id == store.selectedID, showsDivider: tab.id != tabs.first?.id,
-                           onOpen: { open(tab) }, onClose: { if swipeGate.allowsTap { close() } })
-                } groupPicker: { close in
-                    groupPicker(for: tab, close: close)
-                }
-                // 목록형은 길게 누르기 메뉴를 두지 않는다: 줄이 낮아 메뉴가 바로 위·아래에 붙어서, 메뉴가 뜬 뒤 위아래로 끌면
-                // 끌기 대신 메뉴 항목 고르기가 됐다(12/14 UI 테스트로 확인, 사용자 보고 "드래그가 안 됨"). 길게 누르면 바로 끌린다.
-                // 그룹 이동·닫기는 밀기 버튼, 순서는 끌기.
-                .draggable(TabDrag.payload(tab)) { dragPreview(tab) }
-                .dropDestination(for: String.self) { items, _ in
-                    drop(items, before: tab)
-                }
-                // 끌 수 없는 환경(VoiceOver 등)에서도 순서를 바꿀 수 있게.
-                .accessibilityActions {
-                    if store.neighborInGroup(of: tab, offset: -1) != nil {
-                        Button("앞으로 옮기기") { _ = withAnimation(.snappy) { store.moveTabWithinGroup(id: tab.id, offset: -1) } }
-                    }
-                    if store.neighborInGroup(of: tab, offset: 1) != nil {
-                        Button("뒤로 옮기기") { _ = withAnimation(.snappy) { store.moveTabWithinGroup(id: tab.id, offset: 1) } }
-                    }
-                }
-            }
-        }
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .textCase(nil)
+        .foregroundStyle(.primary)
     }
 
     // MARK: - 드래그 앤 드롭
@@ -367,10 +413,65 @@ struct TabSwitcherView: View {
         .frame(height: 48)
         .frame(maxWidth: 260)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        // 미리보기는 끌기를 시작할 때 만들어진다: 어떤 탭을 끄는지 기억해 둔다.
+        .onAppear {
+            draggingTabID = tab.id
+            dragStartedAt = Date()
+            lastSwapTargetID = nil
+        }
+    }
+
+    /// 끄는 탭이 다른 탭 위에 올라가면 바로 그 자리로 옮긴다(놓기 전에 자리가 보이게). 뒤쪽 탭 위면 그 뒤, 앞쪽이면 그 앞.
+    private func hover(_ targeted: Bool, over target: BrowserTab, keepGroup: Bool) {
+        // 바꾼 직후(애니메이션 동안)만 같은 탭과 다시 바꾸지 않는다: 그 뒤에는 되돌릴 수 있다(탭이 둘뿐일 때도).
+        let justSwapped = target.id == lastSwapTargetID && Date().timeIntervalSince(lastSwapAt) < 0.45
+        guard targeted, let id = draggingTabID, Date().timeIntervalSince(dragStartedAt) < 60, id != target.id, !justSwapped,
+              let dragged = store.tabs.first(where: { $0.id == id }), dragged.isPrivate == target.isPrivate else { return }
+        let moved = withAnimation(.snappy(duration: 0.22)) { store.moveTab(id: id, before: target.id, keepGroup: keepGroup) }
+        if moved {
+            lastSwapTargetID = target.id
+            lastSwapAt = Date()
+            UISelectionFeedbackGenerator().selectionChanged()
+        }
+    }
+
+    /// 마지막 카드 아래 빈 곳: 끄는 탭을 지금 보이는 목록의 맨 끝으로.
+    private func moveDraggedToEnd(of list: [BrowserTab]) {
+        guard let id = draggingTabID, Date().timeIntervalSince(dragStartedAt) < 60 else { return }
+        moveToEnd(id, of: list)
+    }
+
+    @discardableResult
+    private func moveToEnd(_ id: UUID, of list: [BrowserTab]) -> Bool {
+        guard let last = list.last, last.id != id else { return true }
+        let moved = withAnimation(.snappy(duration: 0.22)) { store.moveTab(id: id, before: last.id, keepGroup: true) }
+        if moved {
+            lastSwapTargetID = last.id
+            UISelectionFeedbackGenerator().selectionChanged()
+        }
+        return moved
+    }
+
+    private func dropAtEnd(_ items: [String], of list: [BrowserTab]) -> Bool {
+        guard let id = TabDrag.id(from: items) else { return false }
+        draggingTabID = nil
+        lastSwapTargetID = nil
+        // 끄는 동안 다른 탭과 바뀌었어도 놓는 곳이 빈 곳이면 맨 끝으로.
+        let moved = moveToEnd(id, of: list)
+        if moved { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+        return moved
     }
 
     private func drop(_ items: [String], before target: BrowserTab, keepGroup: Bool = false) -> Bool {
-        guard let id = TabDrag.id(from: items), id != target.id else { return false }
+        guard let id = TabDrag.id(from: items) else { return false }
+        // 끄는 동안 이미 자리를 옮겼으면 놓기만 한다(다시 옮기면 앞뒤가 뒤집힌다).
+        if draggingTabID == id {
+            draggingTabID = nil
+            lastSwapTargetID = nil
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            return true
+        }
+        guard id != target.id else { return false }
         let moved = withAnimation(.snappy(duration: 0.25)) { store.moveTab(id: id, before: target.id, keepGroup: keepGroup) }
         if moved { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
         return moved
@@ -378,6 +479,8 @@ struct TabSwitcherView: View {
 
     private func dropToGroup(_ items: [String], _ groupID: UUID?) -> Bool {
         dropTargetGroup = nil
+        draggingTabID = nil
+        lastSwapTargetID = nil
         guard let id = TabDrag.id(from: items) else { return false }
         let moved = withAnimation(.snappy(duration: 0.25)) { store.moveTab(id: id, toGroup: groupID) }
         if moved { UIImpactFeedbackGenerator(style: .light).impactOccurred() }

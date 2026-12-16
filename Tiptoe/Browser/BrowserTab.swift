@@ -195,6 +195,14 @@ final class BrowserTab: NSObject, Identifiable {
         givenConfiguration = nil
         let wv = WKWebView(frame: .zero, configuration: resolved)
         wv.allowsBackForwardNavigationGestures = true
+        // 화면 끝을 밀어 뒤로·앞으로 가면 WebKit이 이전 화면 사진을 먼저 보여 주는 동안 원래 페이지의 영상 소리가 이어졌다
+        // (12/14 사용자 보고: 쇼츠에서 밀어서 뒤로 가면 소리가 늦게 꺼짐). 실제로 다른 기록으로 넘어갔으면 소리 나는 영상을 멈춘다.
+        for recognizer in wv.gestureRecognizers ?? [] where recognizer is UIScreenEdgePanGestureRecognizer {
+            recognizer.addTarget(self, action: #selector(navigationSwipeChanged(_:)))
+        }
+        #if DEBUG
+        NSLog("[Swipe] edge recognizers=%d", (wv.gestureRecognizers ?? []).filter { $0 is UIScreenEdgePanGestureRecognizer }.count)
+        #endif
         wv.isFindInteractionEnabled = true
         wv.navigationDelegate = self
         wv.uiDelegate = self
@@ -468,6 +476,46 @@ final class BrowserTab: NSObject, Identifiable {
         if url != nil { webView.reload() }
     }
 
+    /// 밀어서 뒤로 가기를 시작할 때의 기록 위치. 손을 뗀 뒤 위치가 바뀌었으면(취소가 아니면) 영상을 멈춘다.
+    @ObservationIgnored private var swipeStartItem: WKBackForwardListItem?
+    /// 밀기 시작 때의 바로 뒤 기록과, 쇼츠라면 쇼츠에 들어오기 전 화면(밀어서 뒤로 가도 쇼츠를 건너뛰게).
+    @ObservationIgnored private var swipeBackItem: WKBackForwardListItem?
+    @ObservationIgnored private var swipeShortsExit: WKBackForwardListItem?
+
+    @objc private func navigationSwipeChanged(_ recognizer: UIGestureRecognizer) {
+        guard hasWebView else { return }
+        switch recognizer.state {
+        case .began:
+            swipeStartItem = webView.backForwardList.currentItem
+            swipeBackItem = webView.backForwardList.backItem
+            swipeShortsExit = shortsExitItem()
+        case .ended:
+            let start = swipeStartItem
+            let backItem = swipeBackItem
+            let shortsExit = swipeShortsExit
+            swipeStartItem = nil
+            swipeBackItem = nil
+            swipeShortsExit = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                guard let self, self.hasWebView, !self.isShutDown, let start,
+                      self.webView.backForwardList.currentItem !== start else { return }
+                // 쇼츠에서 밀어서 뒤로 갔는데 직전 쇼츠로 왔으면, 쇼츠에 들어오기 전 화면까지 간다.
+                if let shortsExit, let backItem, self.webView.backForwardList.currentItem === backItem, backItem !== shortsExit {
+                    self.webView.go(to: shortsExit)
+                }
+                self.webView.evaluateJavaScript(
+                    "document.querySelectorAll('video').forEach((v) => { if (!v.paused && !v.muted) v.pause(); });",
+                    in: nil, in: BackgroundPlayback.world, completionHandler: nil)
+            }
+        case .cancelled, .failed:
+            swipeStartItem = nil
+            swipeBackItem = nil
+            swipeShortsExit = nil
+        default:
+            break
+        }
+    }
+
     /// iOS 26+: WebKit 공개 API `obscuredContentInsets`(Safari와 같은 방식)를 쓴다.
     static var usesObscuredInsets: Bool {
         if #available(iOS 26.0, *) { return true }
@@ -717,7 +765,22 @@ final class BrowserTab: NSObject, Identifiable {
         if webView.canGoBack { webView.goBack() }
     }
 
-    func goBack() { webView.goBack() }
+    func goBack() {
+        if let exit = shortsExitItem() { webView.go(to: exit) } else { webView.goBack() }
+    }
+
+    /// 유튜브 쇼츠에서 뒤로: 쇼츠는 넘길 때마다 기록이 하나씩 쌓여서, 뒤로 가면 홈이 아니라 직전 쇼츠로 갔다.
+    /// 밀어서 뒤로 가면 WebKit이 예전 화면(홈) 사진을 먼저 보여 줘서 "홈인데 직전 쇼츠 소리가 나다가 그 쇼츠로 바뀜"으로 보였다
+    /// (12/15 사용자 보고, 쇼츠를 오래 본 뒤). 유튜브 앱처럼 연달아 본 쇼츠를 건너뛰고 쇼츠에 들어오기 전 화면으로 간다.
+    private func shortsExitItem() -> WKBackForwardListItem? {
+        guard let current = webView.url, Self.isYouTubeShorts(current) else { return nil }
+        return webView.backForwardList.backList.last { !Self.isYouTubeShorts($0.url) }
+    }
+
+    private static func isYouTubeShorts(_ url: URL) -> Bool {
+        guard let host = url.host()?.lowercased(), host == "youtube.com" || host.hasSuffix(".youtube.com") else { return false }
+        return url.path().hasPrefix("/shorts/")
+    }
     func goForward() { webView.goForward() }
     func reload() { webView.reload() }
 

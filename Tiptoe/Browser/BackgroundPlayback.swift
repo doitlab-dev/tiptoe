@@ -24,10 +24,11 @@ final class BackgroundPlayback {
 
     /// 표시는 지우지 않는다: 첫 시도 직후 WebKit이 다시 멈춰도 다음 시도에서 다시 튼다.
     /// (표시는 다음에 앱을 내릴 때 markScript가 새로 정한다.)
+    /// 돌려주는 값: 표시한 미디어 중 아직 멈춰 있어 다시 틀기를 시도한 수(0이면 모두 재생 중).
     private static let resumeScript = """
     let count = 0;
     for (const m of document.querySelectorAll('[data-tiptoe-resume]')) {
-      if (m.paused && m.isConnected) { m.play().catch(() => {}); count++; }
+      if (m.paused && m.isConnected && !m.ended) { m.play().catch(() => {}); count++; }
     }
     return count;
     """
@@ -127,11 +128,15 @@ final class BackgroundPlayback {
             defer { token.end() }
             // 실제로 재생 중이던 미디어가 없으면 백그라운드 작업을 바로 끝낸다(필요할 때만 백그라운드 실행).
             guard let marking, await marking.value > 0 else { return }
-            // WebKit이 멈춘 직후에 다시 재생 (한 번에 안 되는 경우가 있어 몇 번 시도).
-            for delay in [150, 600, 1500] {
+            // WebKit이 멈춘 직후에 다시 재생. 세 번(1.5초까지)만 시도하던 때는 가끔 다시 틀지 못하고 꺼진 채로 남았다
+            // (12/15 사용자 보고: 백그라운드 재생이 간헐적으로 풀림). 8초 동안 확인하며, 두 번 연속 모두 재생 중이면 끝낸다.
+            var playingChecks = 0
+            for delay in [80, 250, 500, 800, 1200, 1500, 2000, 2000] {
                 try? await Task.sleep(for: .milliseconds(delay))
                 guard !Task.isCancelled, let tab, !tab.isShutDown else { return }
-                _ = try? await tab.webView.callAsyncJavaScript(Self.resumeScript, contentWorld: Self.world)
+                let stillPaused = (try? await tab.webView.callAsyncJavaScript(Self.resumeScript, contentWorld: Self.world)) as? Int ?? 0
+                playingChecks = stillPaused == 0 ? playingChecks + 1 : 0
+                if playingChecks >= 2 { break }
             }
             #if DEBUG
             if let tab {

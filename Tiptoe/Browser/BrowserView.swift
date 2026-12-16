@@ -13,12 +13,26 @@ struct BrowserView: View {
     private var isWideiPad: Bool { sizeClass == .regular && UIDevice.current.userInterfaceIdiom == .pad }
     private var showsSidebar: Bool { isWideiPad && sidebarVisible }
     @AppStorage(SettingsKey.appearance) private var appearance: Appearance = .system
+    @AppStorage(NewTabBackground.choiceKey) private var backgroundChoice = ""
+    @AppStorage(NewTabBackground.versionKey) private var backgroundVersion = 0
+    @AppStorage(SettingsKey.newTabBehavior) private var newTabBehavior: NewTabBehavior = .startPage
+    @AppStorage(SettingsKey.homepageKind) private var homepageKind: HomepageKind = .startPage
+
+    /// 새 탭 페이지에 기본 배경(밝음·어두움이 정해진)을 깔았으면 창 전체(상태바·하단 바 포함)를 그 밝기로 맞춘다.
+    /// 새 탭 내용만 바꾸면 라이트 모드에서 어두운 배경 위 상태바 글자가 안 보였다(12/16 리뷰).
+    private var newTabStyle: UIUserInterfaceStyle? {
+        guard !isShowingTabs, let tab = store.selectedTab, !tab.isPrivate, tab.url == nil, !tab.isLoading,
+              newTabBehavior == .startPage || (newTabBehavior == .homepage && homepageKind == .startPage),
+              case .preset(let preset) = NewTabBackground.current(choice: backgroundChoice, version: backgroundVersion)
+        else { return nil }
+        return preset.isDark ? .dark : .light
+    }
 
     private var wantsDark: Bool {
         isShowingTabs ? showsPrivateTabs : (store.selectedTab?.isPrivate == true)
     }
 
-    private var appearanceKey: String { "\(wantsDark)-\(appearance.rawValue)" }
+    private var appearanceKey: String { "\(wantsDark)-\(appearance.rawValue)-\(newTabStyle?.rawValue ?? -1)" }
 
     /// 잠금 화면을 보일지 정하는 값들이 바뀌면 다시 판단한다.
     private var lockKey: String {
@@ -61,7 +75,7 @@ struct BrowserView: View {
         }
         // 모양은 창 단위로 정한다. SwiftUI preferredColorScheme은 다크로 한 번 바뀐 뒤 nil(시스템)로
         // 돌려도 어두운 채로 남는 문제가 있어서 쓰지 않는다. 시크릿(탭 화면에서 시크릿 목록 포함)은 항상 어둡게.
-        .onChange(of: appearanceKey, initial: true) { WindowAppearance.apply(wantsDark ? .dark : appearance.interfaceStyle) }
+        .onChange(of: appearanceKey, initial: true) { WindowAppearance.apply(wantsDark ? .dark : (newTabStyle ?? appearance.interfaceStyle)) }
         // 시크릿 내용이 보이는 중: 시크릿 탭·탭 화면의 시크릿 목록·iPad 사이드바의 시크릿 목록(앱 잠금·앱 전환 가림막 기준).
         .onChange(of: wantsDark || (showsSidebar && showsPrivateTabs), initial: true) { _, showing in store.isShowingPrivateContent = showing }
         .fullScreenCover(isPresented: $isShowingTabs) {
@@ -111,6 +125,8 @@ struct BrowserScreen: View {
     @State private var isShowingSiteSheet = false
     @State private var isShowingDownloads = false
     @State private var isShowingSettings = false
+    /// 메뉴의 설정 칸에서 바로 여는 설정 화면.
+    @State private var settingsPage: SettingsPage?
     /// 열 보관함 화면(북마크/기록). sheet(isPresented:) + 별도 플래그는 시트가 예전 값을 읽어 늘 북마크로 열렸다.
     @State private var libraryRequest: LibraryView.Section?
     /// 메뉴 시트가 닫힌 직후에 할 일 (설정 열기 등). 고정 대기 없이 닫히자마자 실행한다.
@@ -261,6 +277,10 @@ struct BrowserScreen: View {
             if !scrolling { settledHidesSpace = barHidesSpace }
         }
         .onChange(of: tab.id) { settledHidesSpace = barHidesSpace }
+        // 소리 나는 영상이 재생되는 동안은 화면이 자동으로 꺼지지 않게(Safari·유튜브 앱처럼, 12/15 사용자 보고: 쇼츠 보다가 잠김).
+        .onChange(of: tab.hasPlayingVideo, initial: true) { _, playing in
+            UIApplication.shared.isIdleTimerDisabled = playing
+        }
         .onChange(of: "\(barAreaHeight)-\(underBar)-\(barPosition.rawValue)-\(tab.id)-\(settledHidesSpace)", initial: true) {
             if BrowserTab.usesObscuredInsets {
                 // 바가 덮는 만큼을 WebKit에 알린다. 접힘·펼침은 스크롤이 멈춘 뒤의 값으로만 바꾼다(스크롤 중 다시 배치 → 오터치 방지).
@@ -356,7 +376,7 @@ struct BrowserScreen: View {
                 onNewPrivateTab: { store.newTab(isPrivate: true) },
                 onShowLibrary: { libraryRequest = .bookmarks },
                 onShowDownloads: { isShowingDownloads = true },
-                onShowSettings: { isShowingSettings = true },
+                onShowSettingsPage: { settingsPage = $0 },
                 onShowSiteSheet: { isShowingSiteSheet = true },
                 onEraseTrail: { scope in
                     isEditingAddress = false
@@ -372,6 +392,9 @@ struct BrowserScreen: View {
         }
         .sheet(isPresented: $isShowingSettings) {
             SettingsView(currentURL: tab.url)
+        }
+        .sheet(item: $settingsPage) { page in
+            SettingsPageSheet(page: page, currentURL: tab.url)
         }
         .sheet(isPresented: $isShowingDownloads) {
             DownloadsView()
@@ -559,6 +582,18 @@ struct BrowserScreen: View {
                 .autocorrectionDisabled()
                 .submitLabel(.go)
                 .onSubmit(submitAddress)
+                // 입력 중이 아닐 때: 누르면 입력 시작, 길게 누르면 지금 주소를 바로 복사(복사 메뉴 없이, 12/14 사용자 요청).
+                // 글자 칸이 길게 누르기를 먼저 가져가지 않게 투명 막을 덮는다(입력 중에는 막을 치워 커서·선택을 그대로).
+                .overlay {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .gesture(
+                            LongPressGesture(minimumDuration: 0.45)
+                                .onEnded { _ in copyAddress() }
+                                .exclusively(before: TapGesture().onEnded { isEditingAddress = true })
+                        )
+                        .allowsHitTesting(!isEditingAddress)
+                }
 
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 13))
@@ -614,11 +649,25 @@ struct BrowserScreen: View {
         // 둥근 주소칸 어디를 눌러도 입력을 시작한다. 예전엔 글자 칸만 반응해서 아이콘·여백·숨은 버튼 자리를 누르면
         // 아무 일도 없었다(12/9 사용자). 안의 PiP·중지·지우기 버튼은 보일 때 버튼이 먼저 받는다.
         .contentShape(Capsule())
-        .onTapGesture { if !isEditingAddress { isEditingAddress = true } }
+        // 캡슐의 아이콘·여백도 글자 칸과 같게: 누르면 입력, 길게 누르면 주소 복사(안의 PiP·중지·지우기 버튼이 먼저 받는다).
+        .gesture(
+            LongPressGesture(minimumDuration: 0.45)
+                .onEnded { _ in if !isEditingAddress { copyAddress() } }
+                .exclusively(before: TapGesture().onEnded { if !isEditingAddress { isEditingAddress = true } })
+        )
         // 불러오는 동안 주소 칸 아래쪽에 진행 막대 (항상 붙여 두고 투명도로만 보인다).
         .overlay(alignment: .bottomLeading) {
             LoadProgressBar(tab: tab, isHidden: isEditingAddress)
         }
+    }
+
+    /// 지금 주소를 클립보드에 복사하고 알림을 띄운다. 추적 파라미터를 뺀 주소(공유·주소 편집과 같게).
+    private func copyAddress() {
+        guard let url = tab.url, url.scheme == "http" || url.scheme == "https" else { return }
+        let clean = TrackingParameters.shareable(url)
+        UIPasteboard.general.url = clean
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        store.offerNotice("주소를 복사했어요")
     }
 
     private func submitAddress() {

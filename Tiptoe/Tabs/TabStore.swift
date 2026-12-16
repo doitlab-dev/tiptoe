@@ -239,6 +239,22 @@ final class TabStore {
         return true
     }
 
+    /// 목록형에서 한 칸(그룹·시크릿 목록) 안의 순서를 바꾼다. 그 칸의 탭들이 차지하던 자리 안에서만 섞는다(다른 그룹 순서는 그대로).
+    func reorder(_ ids: [UUID], from source: IndexSet, to destination: Int) {
+        var order = ids
+        order.move(fromOffsets: source, toOffset: destination)
+        let members = Set(ids)
+        let slots = tabs.indices.filter { members.contains(tabs[$0].id) }
+        guard slots.count == order.count else { return }
+        var byID: [UUID: BrowserTab] = [:]
+        for tab in tabs where members.contains(tab.id) { byID[tab.id] = tab }
+        for (slot, id) in zip(slots, order) {
+            guard let tab = byID[id] else { return }
+            tabs[slot] = tab
+        }
+        scheduleSave()
+    }
+
     /// 같은 그룹(시크릿은 시크릿끼리) 안에서 옆 탭과 자리를 바꾼다(탭 메뉴의 앞으로·뒤로 옮기기).
     /// 끌어서 놓기를 모르거나 잘 안 될 때도 순서를 바꿀 수 있게(12/14 사용자 보고: 드래그가 안 됨).
     func neighborInGroup(of tab: BrowserTab, offset: Int) -> BrowserTab? {

@@ -19,6 +19,8 @@ struct NewTabPage: View {
     /// 새 탭의 '기본 브라우저로 설정' 안내를 닫았는지. 닫으면 다시 띄우지 않는다(설정 맨 위 카드는 그대로).
     @AppStorage("newTab.defaultBrowserCardDismissed") private var defaultBrowserCardDismissed = false
     @AppStorage(NewTabBackground.versionKey) private var backgroundVersion = 0
+    @AppStorage(NewTabBackground.choiceKey) private var backgroundChoice = ""
+    @State private var isPickingBackground = false
     @Environment(\.colorScheme) private var colorScheme
     private let stats = ProtectionStats.shared
 
@@ -32,28 +34,61 @@ struct NewTabPage: View {
                 Color.clear
             } else {
                 regular
+                    // 기본 배경은 밝거나 어둡게 정해져 있어 글자·카드도 그에 맞춘다(밝은 그림 위 흰 글씨가 안 읽히지 않게).
+                    .environment(\.colorScheme, forcedScheme ?? colorScheme)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background { background.ignoresSafeArea() }
+        // 오른쪽 아래(주소창 위) "배경" 버튼: 다른 브라우저의 새 탭 꾸미기와 같은 자리(12/16 사용자 요청).
+        .overlay(alignment: .bottomTrailing) {
+            if showsStartPage {
+                Button { isPickingBackground = true } label: {
+                    Label("배경", systemImage: "photo")
+                        .font(.footnote.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 34)
+                        .tiptoeGlass(in: Capsule(), interactive: true)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .environment(\.colorScheme, forcedScheme ?? colorScheme)
+                .padding(.trailing, 16)
+                .padding(.bottom, 12)
+                .accessibilityLabel("새 탭 배경 바꾸기")
+            }
+        }
+        .sheet(isPresented: $isPickingBackground) {
+            NavigationStack {
+                NewTabBackgroundPicker { isPickingBackground = false }
+            }
+            .presentationDetents([.medium, .large])
+        }
     }
 
-    /// 시크릿은 검정, 새 탭 페이지는 배경 사진(있으면)에 글씨가 읽히도록 바탕색을 반투명하게 덮는다.
+    /// 시크릿이 아니고 새 탭 페이지를 보여 줄 때.
+    private var showsStartPage: Bool {
+        !tab.isPrivate && (behavior == .startPage || (behavior == .homepage && homepageKind == .startPage))
+    }
+
+    private var currentBackground: NewTabBackground.Current {
+        NewTabBackground.current(choice: backgroundChoice, version: backgroundVersion)
+    }
+
+    /// 기본 배경을 골랐으면 그 배경의 밝기, 아니면 시스템 모양 그대로.
+    private var forcedScheme: ColorScheme? {
+        guard showsStartPage, case .preset(let preset) = currentBackground else { return nil }
+        return preset.isDark ? .dark : .light
+    }
+
+    /// 시크릿은 검정, 새 탭 페이지는 고른 배경(사진이면 글씨가 읽히도록 바탕색을 반투명하게 덮는다).
     @ViewBuilder
     private var background: some View {
         if tab.isPrivate {
             Color.black
-        } else if behavior == .startPage || (behavior == .homepage && homepageKind == .startPage),
-                  let image = NewTabBackground.image(version: backgroundVersion) {
-            GeometryReader { proxy in
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: proxy.size.width, height: proxy.size.height)
-                    .clipped()
-                    .overlay(Color(.systemGroupedBackground).opacity(colorScheme == .dark ? 0.55 : 0.45))
-            }
-            .accessibilityHidden(true)
+        } else if showsStartPage {
+            NewTabBackgroundView(current: currentBackground, photoVersion: backgroundVersion)
+                .accessibilityHidden(true)
         } else {
             Color(.systemGroupedBackground)
         }
