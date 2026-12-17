@@ -16,7 +16,7 @@ enum SettingsSync {
         SettingsKey.newTabBehavior, SettingsKey.homepageKind, SettingsKey.homepageURL,
         SettingsKey.newTabShowsFavorites, SettingsKey.newTabShowsProtection, SettingsKey.newTabShowsRecent,
         SettingsKey.staleTabThreshold,
-        "site.protectionOff", "site.javaScriptOff", "site.cookieBannerHidingOff", "site.keptOnErase", "site.pageZoom",
+        "site.protectionOff", "site.javaScriptOff", "site.cookieBannerHidingOff", "site.keptOnErase", "site.pageZoom", "site.darkModeOn",
     ]
 
     private static var observers: [NSObjectProtocol] = []

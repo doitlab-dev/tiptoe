@@ -66,6 +66,8 @@ final class ContentBlocker {
         var key: String?
         var host: String?
         var isPrivate = false
+        /// 이번만 보호 끄기(탭 단위, `BrowserTab.protectionPausedSite`).
+        var protectionPaused = false
     }
 
     private func state(for controller: WKUserContentController) -> AppliedState {
@@ -259,7 +261,7 @@ final class ContentBlocker {
         for controller in controllers.allObjects {
             let state = state(for: controller)
             state.key = nil
-            apply(to: controller, host: state.host, isPrivate: state.isPrivate, force: true)
+            apply(to: controller, host: state.host, isPrivate: state.isPrivate, protectionPaused: state.protectionPaused, force: true)
         }
     }
 
@@ -282,16 +284,17 @@ final class ContentBlocker {
 
     /// 사이트별 설정을 반영해 규칙을 붙이거나 뗀다. 메인 프레임 이동 직전에 호출.
     /// 마지막으로 적용한 사이트를 기억해 두고, 목록이 준비되거나 설정이 바뀌어 다시 붙일 때도 그 사이트의 예외를 지킨다.
-    func apply(to controller: WKUserContentController, host: String?, isPrivate: Bool, force: Bool = false) {
+    func apply(to controller: WKUserContentController, host: String?, isPrivate: Bool, protectionPaused: Bool = false, force: Bool = false) {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-noRules") { return }
         #endif
         let state = state(for: controller)
         state.host = host
         state.isPrivate = isPrivate
+        state.protectionPaused = protectionPaused
         let site = SiteSettings.shared
         // 유튜브 영상 광고는 규칙 목록이 아니라 스크립트로 막는다(YouTubeAds). 광고 목록과 같은 조건, 목록 준비와 상관없이.
-        let protectionOn = host.map { site.isProtectionOn($0, isPrivate: isPrivate) } ?? true
+        let protectionOn = !protectionPaused && (host.map { site.isProtectionOn($0, isPrivate: isPrivate) } ?? true)
         YouTubeAds.sync(controller, enabled: protectionOn && Kind.ads.isEnabled)
         guard isReady || force || !lists.isEmpty || userList != nil else { return }
         var kinds: [Kind] = []

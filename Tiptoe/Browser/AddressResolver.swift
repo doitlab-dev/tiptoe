@@ -8,9 +8,11 @@ enum AddressResolver {
     }
 
     /// - Parameter template: 검색 주소 틀(검색어 자리 `%s`).
-    static func resolve(_ input: String, template: String) -> URL? {
+    static func resolve(_ input: String, template: String, allowsKeywords: Bool = true) -> URL? {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
+        // `!n 날씨` 같은 키워드 바로가기.
+        if allowsKeywords, let keyword = SearchKeywords.resolve(text) { return keyword }
 
         if let url = URL(string: text), let scheme = url.scheme?.lowercased(),
            scheme == "http" || scheme == "https" {
@@ -31,7 +33,8 @@ enum AddressResolver {
     /// 아이콘 받기(URLSession, ATS)에도 쓰이기 때문.
     @MainActor
     static func resolveForSaving(_ input: String, template: String = SearchEngine.current.template) -> URL? {
-        guard let url = resolve(input, template: template) else { return nil }
+        // 저장할 주소(홈페이지·바로가기)에는 키워드를 풀지 않는다(검색 결과 주소가 저장되지 않게).
+        guard let url = resolve(input, template: template, allowsKeywords: false) else { return nil }
         return HTTPSUpgrade.upgradedURL(for: url, isPrivate: false) ?? url
     }
 

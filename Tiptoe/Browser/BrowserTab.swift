@@ -21,6 +21,8 @@ final class BrowserTab: NSObject, Identifiable {
     var groupID: UUID?
     /// 마지막으로 본 시각 (오래 안 본 탭 정리용).
     var lastActiveAt = Date()
+    /// 고정한 탭: 맨 앞에 두고, 닫기 버튼·밀어서 닫기·정리 대상에서 빠진다.
+    var isPinned = false
     /// 카드형 탭 화면에 쓰는 미리보기.
     private(set) var snapshot: UIImage?
 
@@ -189,8 +191,12 @@ final class BrowserTab: NSObject, Identifiable {
             given.preferences.isFraudulentWebsiteWarningEnabled = SettingsKey.bool(SettingsKey.safeBrowsing)
             given.preferences.javaScriptCanOpenWindowsAutomatically = false
             resolved = given
+            // 부모가 그룹 격리 저장소를 쓰면 새 창도 같은 저장소다(WebKit이 준 설정 그대로).
+            activeStoreID = given.websiteDataStore.identifier
         } else {
-            resolved = Self.makeConfiguration(isPrivate: isPrivate)
+            let storeID = isPrivate ? nil : Self.isolatedStoreResolver?(groupID)
+            activeStoreID = storeID
+            resolved = Self.makeConfiguration(isPrivate: isPrivate, storeID: storeID)
         }
         givenConfiguration = nil
         let wv = WKWebView(frame: .zero, configuration: resolved)
@@ -231,6 +237,7 @@ final class BrowserTab: NSObject, Identifiable {
         MediaWatcher.shared.register(wv, tab: self)
         DownloadNameHints.shared.register(wv, tab: self)
         PageLayoutWatcher.shared.register(wv, tab: self)
+        PageDarkMode.shared.register(wv, tab: self)
         #if DEBUG
         let hasWindow = UIApplication.shared.connectedScenes.contains { ($0 as? UIWindowScene)?.keyWindow != nil }
         NSLog("[BrowserTab] web view created, key window exists: %@", hasWindow ? "yes" : "NO")
@@ -296,9 +303,14 @@ final class BrowserTab: NSObject, Identifiable {
         Task { await old.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) }
     }
 
-    private static func makeConfiguration(isPrivate: Bool) -> WKWebViewConfiguration {
+    /// 그룹 id → 그 그룹이 쓸 격리 저장소 식별자(없으면 기본 저장소). TabStore가 정해 둔다.
+    @ObservationIgnored static var isolatedStoreResolver: ((UUID?) -> UUID?)?
+    /// 이 탭의 웹뷰가 쓰는 격리 저장소 식별자(nil = 기본·시크릿). 웹뷰를 만들 때 정해진다.
+    @ObservationIgnored private(set) var activeStoreID: UUID?
+
+    static func makeConfiguration(isPrivate: Bool, storeID: UUID? = nil) -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = isPrivate ? privateDataStore : .default()
+        configuration.websiteDataStore = isPrivate ? privateDataStore : storeID.map(IsolatedStores.store(for:)) ?? .default()
         configuration.preferences.isFraudulentWebsiteWarningEnabled = SettingsKey.bool(SettingsKey.safeBrowsing)
         // 의도를 분명히: JavaScript는 켜고(사이트별 끄기는 이동할 때 정한다), 사용자 동작 없는 팝업은 막는다(L23).
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
@@ -327,6 +339,7 @@ final class BrowserTab: NSObject, Identifiable {
         MediaWatcher.install(in: controller)
         DownloadNameHints.install(in: controller)
         PageLayoutWatcher.install(in: controller)
+        PageDarkMode.install(in: controller)
         if SettingsKey.bool(SettingsKey.backgroundPlayback) {
             controller.addUserScript(backgroundPlaybackScript)
         }
@@ -461,8 +474,8 @@ final class BrowserTab: NSObject, Identifiable {
             blockedFlush = nil
             blockedCount += count
             blockedDomains.merge(pendingDomains, uniquingKeysWith: +)
+            if !isPrivate { ProtectionStats.shared.record(count, domains: pendingDomains) }
             pendingDomains = [:]
-            if !isPrivate { ProtectionStats.shared.record(count) }
         }
         #if DEBUG
         NSLog("[BlockCounter] %@ blocked: %d", url?.host() ?? "-", blockedCount)
@@ -474,6 +487,100 @@ final class BrowserTab: NSObject, Identifiable {
         guard loadedBeforeBlockerReady else { return }
         loadedBeforeBlockerReady = false
         if url != nil { webView.reload() }
+    }
+
+    // MARK: 뒤로·앞으로 갈 때 스크롤 위치
+    // 저장본(뒤로 가기 캐시)이 없어 페이지를 다시 불러오면 WebKit은 떠날 때의 위치를 페이지가 다 그려지기 전에 적용한다.
+    // 글 목록이 나중에 길어지는 사이트는 그 순간 페이지가 짧아 맨 아래에 붙은 채 남았다(12/17 사용자 보고: 이토렌드 잦음, 사커라인·클리앙 간혹).
+    // 떠날 때 위치를 기억했다가, 다시 왔을 때 제자리가 아니면 페이지가 충분히 길어진 뒤 그 위치로 맞춘다.
+
+    /// 기록 항목별로 떠날 때의 스크롤 위치. 키는 주소(WebKit의 기록 항목 객체는 읽을 때마다 달라질 수 있어 객체로는 못 찾는다).
+    @ObservationIgnored private var leftScrollOffsets: [String: CGFloat] = [:]
+    @ObservationIgnored private var isBackForwardLoad = false
+    @ObservationIgnored private var scrollRestoreTask: Task<Void, Never>?
+    /// 되살리는 사이 사용자가 직접 스크롤했으면 건드리지 않는다.
+    @ObservationIgnored private var userScrolledDuringRestore = false
+    @ObservationIgnored private var restoreStartedAt = Date.distantPast
+
+    private func rememberScrollOffset() {
+        guard hasWebView, let item = webView.backForwardList.currentItem else { return }
+        storeScrollOffset(webView.scrollView.contentOffset.y, for: item.url.absoluteString)
+    }
+
+    /// 위치 기억(모든 경로가 여기로). 너무 많아지면 지금 뒤로·앞으로 기록에 있는 주소만 남긴다.
+    private func storeScrollOffset(_ offset: CGFloat, for key: String, keepExistingIfNearTop: Bool = false) {
+        // SPA가 화면을 바꾸며 먼저 맨 위로 올려 버린 뒤라면, 앞서 기억한 위치를 0으로 덮지 않는다.
+        if keepExistingIfNearTop, offset < 50, (leftScrollOffsets[key] ?? 0) > offset { return }
+        leftScrollOffsets[key] = offset
+        if leftScrollOffsets.count > 200, hasWebView {
+            let list = webView.backForwardList
+            let live = Set((list.backList + list.forwardList + [list.currentItem].compactMap { $0 }).map(\.url.absoluteString))
+            leftScrollOffsets = leftScrollOffsets.filter { live.contains($0.key) }
+        }
+    }
+
+    private func startScrollRestoreIfNeeded() {
+        spaBackURL = webView.backForwardList.backItem?.url.absoluteString
+        scrollRestoreTask?.cancel()
+        scrollRestoreTask = nil
+        guard isBackForwardLoad else { return }
+        isBackForwardLoad = false
+        guard let item = webView.backForwardList.currentItem else { return }
+        restoreScroll(for: item.url.absoluteString)
+    }
+
+    /// 주소만 바뀌는 이동(SPA). 글 목록 → 글 → 뒤로가 페이지를 다시 불러오지 않고 사이트가 목록을 다시 그리는 경우(이토렌드):
+    /// 떠나는 화면의 위치를 기억하고, 바로 뒤 기록으로 돌아온 거면 목록이 다 그려진 뒤 그 위치로 맞춘다.
+    @ObservationIgnored private var spaBackURL: String?
+
+    private func handleSameDocumentNavigation(from oldURL: URL?) {
+        guard hasWebView, let newURL = webView.url?.absoluteString else { return }
+        if let oldURL {
+            storeScrollOffset(webView.scrollView.contentOffset.y, for: oldURL.absoluteString, keepExistingIfNearTop: true)
+        }
+        let wentBack = newURL == spaBackURL
+        spaBackURL = webView.backForwardList.backItem?.url.absoluteString
+        scrollRestoreTask?.cancel()
+        scrollRestoreTask = nil
+        if wentBack { restoreScroll(for: newURL) }
+    }
+
+    private func restoreScroll(for key: String) {
+        guard let target = leftScrollOffsets[key], target > 200 else {
+            #if DEBUG
+            NSLog("[ScrollRestore] no saved offset for %@", key)
+            #endif
+            return
+        }
+        userScrolledDuringRestore = false
+        restoreStartedAt = Date()
+        scrollRestoreTask = Task { @MainActor [weak self] in
+            // 최대 10초 동안: 페이지가 길어지면 맞추고, 맞춘 뒤에도 사이트가 다시 그리며 밀어내면 다시 맞춘다.
+            // 2초 동안 제자리가 유지되면 끝. 실기기에서 밀어서 뒤로 가기의 끝자락이 "직접 스크롤"로 잡혀
+            // 바로 포기하던 것을 고침(12/17 사용자: 58에서 스크롤 위치만 안 됨).
+            var steadyTicks = 0
+            for _ in 0..<40 {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard let self, !Task.isCancelled, self.hasWebView, !self.isShutDown else { return }
+                if self.userScrolledDuringRestore { return }
+                let sv = self.webView.scrollView
+                // 아직 움직이는 중(밀기 끝자락·관성)이면 멈출 때까지 기다린다.
+                if sv.isTracking || sv.isDragging || sv.isDecelerating { continue }
+                if abs(sv.contentOffset.y - target) < 30 {
+                    steadyTicks += 1
+                    if steadyTicks >= 8 { return }
+                    continue
+                }
+                steadyTicks = 0
+                let maxY = sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom
+                if maxY >= target {
+                    sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: target), animated: false)
+                    #if DEBUG
+                    NSLog("[ScrollRestore] %@ → %.0f", self.url?.host() ?? "-", target)
+                    #endif
+                }
+            }
+        }
     }
 
     /// 밀어서 뒤로 가기를 시작할 때의 기록 위치. 손을 뗀 뒤 위치가 바뀌었으면(취소가 아니면) 영상을 멈춘다.
@@ -533,10 +640,23 @@ final class BrowserTab: NSObject, Identifiable {
         applyObscuredInset()
     }
 
+    /// 로그인 저장소가 바뀌어 같은 탭을 새 웹뷰로 바꿀 때: 이전 웹뷰의 바 여백을 그대로 받는다.
+    func adoptInsets(from other: BrowserTab) {
+        if let inset = other.obscuredInset {
+            obscuredInset = inset
+            applyObscuredInset()
+        }
+        if other.hasWebView, other.webView.scrollView.contentInset != .zero {
+            webView.scrollView.contentInset = other.webView.scrollView.contentInset
+        }
+    }
+
     /// iOS 26+: 페이지 맨 위에 보이는 색으로 페이지 바깥 바탕을 칠한다. 웹뷰가 상태바 밑까지 깔려 있어
     /// 맨 위에서는 상태바 뒤가 이 색으로 보인다(머리글이 흰색인데 페이지 바탕이 회색이면 띠가 생기던 것, 12/8).
     func setTopColor(_ color: UIColor) {
+        rawTopColor = color
         guard Self.usesObscuredInsets, hasWebView else { return }
+        let color = isDarkModeApplied ? color.invertedForDarkMode : color
         webView.underPageBackgroundColor = color
         // 상태바 뒤(웹뷰 밖)도 이 색으로. 로딩이 끝나기 전에도 바로 칠한다.
         pageColor = color
@@ -612,6 +732,7 @@ final class BrowserTab: NSObject, Identifiable {
         if isUserScrolling { isUserScrolling = false }
         if isPicking { isPicking = false; pickSelection = nil }
         spaVisitTask?.cancel()
+        scrollRestoreTask?.cancel()
         guard hasWebView else { return }  // 한 번도 연 적 없는 복원 탭: 닫으려고 웹뷰를 만들지 않는다.
         webView.stopLoading()
         webView.pauseAllMediaPlayback()
@@ -669,15 +790,55 @@ final class BrowserTab: NSObject, Identifiable {
             // 규칙을 다시 컴파일해 붙인 뒤에 새로고침해야 되돌린 요소가 다시 보인다.
             await HiddenElements.shared.waitForRebuild()
             guard !isShutDown else { return }
-            ContentBlocker.shared.apply(to: webView.configuration.userContentController, host: url?.host(), isPrivate: isPrivate)
+            ContentBlocker.shared.apply(to: webView.configuration.userContentController, host: url?.host(), isPrivate: isPrivate,
+                                        protectionPaused: isProtectionPaused(for: url?.host()))
             webView.reload()
         }
     }
 
     /// 사이트별 보호 설정이 바뀌었을 때.
     func reapplyContentRules() {
-        ContentBlocker.shared.apply(to: webView.configuration.userContentController, host: url?.host(), isPrivate: isPrivate)
+        ContentBlocker.shared.apply(to: webView.configuration.userContentController, host: url?.host(), isPrivate: isPrivate,
+                                    protectionPaused: isProtectionPaused(for: url?.host()))
         webView.reload()
+    }
+
+    // MARK: 이번만 보호 끄기
+
+    /// 이 탭에서만 보호를 잠시 끈 호스트. 저장하지 않는다:
+    /// 다른 사이트로 가거나 탭을 닫으면(앱을 다시 켜도) 다시 켜진다. 사이트 예외(영구)와 따로 둔다.
+    private(set) var protectionPausedSite: String?
+
+    func isProtectionPaused(for host: String?) -> Bool {
+        // 대표 도메인으로 넓히면 a.tistory.com → b.tistory.com처럼 운영자가 다른 곳까지 꺼진 채 간다(12/17 리뷰). 호스트 그대로.
+        guard let paused = protectionPausedSite, let host else { return false }
+        return host.lowercased() == paused
+    }
+
+    /// 이 탭·이 사이트에서 실제로 차단이 켜져 있는지(사이트 예외와 이번만 끄기를 함께 본다).
+    var isProtectionActive: Bool {
+        guard let host = url?.host() else { return true }
+        return !isProtectionPaused(for: host) && SiteSettings.shared.isProtectionOn(host, isPrivate: isPrivate)
+    }
+
+    func pauseProtectionOnce() {
+        guard let host = url?.host() else { return }
+        protectionPausedSite = host.lowercased()
+        reapplyContentRules()
+    }
+
+    func resumeProtection() {
+        guard protectionPausedSite != nil else { return }
+        protectionPausedSite = nil
+        reapplyContentRules()
+    }
+
+    /// 사이트 보호를 직접(영구) 켜고 끌 때: 이번만 끄기는 거기서 끝낸다(켰는데 계속 꺼져 있지 않게, 12/17 리뷰).
+    func setSiteProtection(_ on: Bool) {
+        guard let host = url?.host() else { return }
+        protectionPausedSite = nil
+        SiteSettings.shared.setProtection(on, for: host, isPrivate: isPrivate)
+        reapplyContentRules()
     }
 
     /// 텍스트 크기. 웹뷰 값을 그대로 읽으면 화면(메뉴의 %)이 바뀐 걸 알 수 없어 저장해 두고 웹뷰에 넣는다.
@@ -814,7 +975,40 @@ final class BrowserTab: NSObject, Identifiable {
     }
 
     fileprivate func updatePageColor() {
-        pageColor = webView.underPageBackgroundColor
+        // iOS 26 이전에는 WebKit이 정한 바탕색(뒤집기 전 색)이라 다크 모드면 뒤집어 맞춘다.
+        // iOS 26+는 setTopColor에서 이미 뒤집은 색을 넣었다.
+        let color = webView.underPageBackgroundColor
+        pageColor = (!Self.usesObscuredInsets && isDarkModeApplied) ? color?.invertedForDarkMode : color
+    }
+
+    /// 읽기 모드용 본문 뽑기(`ReaderMode`). 받은 문서·빈 탭은 nil.
+    func extractArticle() async -> ReaderArticle? {
+        guard hasWebView, let url = webView.url, url.host() != nil, !isLoading || loadProgress > 0.5 else { return nil }
+        return await ReaderMode.extract(from: webView)
+    }
+
+    // MARK: 사이트별 다크 모드
+
+    /// 지금 문서가 실제로 뒤집혀 보이는지(사이트가 원래 어두우면 켜 둬도 false). `PageDarkMode` 스크립트가 알려 준다.
+    @ObservationIgnored private var isDarkModeApplied = false
+    @ObservationIgnored private var rawTopColor: UIColor?
+
+    func darkModeDecided(applied: Bool) {
+        guard applied != isDarkModeApplied else { return }
+        isDarkModeApplied = applied
+        if Self.usesObscuredInsets, let rawTopColor { setTopColor(rawTopColor) } else { updatePageColor() }
+    }
+
+    var isDarkModeOn: Bool {
+        guard let host = url?.host() else { return false }
+        return SiteSettings.shared.isDarkModeOn(host, isPrivate: isPrivate)
+    }
+
+    func setDarkMode(_ on: Bool) {
+        guard let host = url?.host(), hasWebView else { return }
+        SiteSettings.shared.setDarkMode(on, for: host, isPrivate: isPrivate)
+        PageDarkMode.sync(webView.configuration.userContentController, enabled: on)
+        PageDarkMode.applyNow(on, to: webView)
     }
 
     /// 웹뷰 속성이 바뀌었을 때(SPA 이동 포함). 아직 불러오지 않은 복원 탭은 저장된 주소·제목을 유지한다.
@@ -822,6 +1016,7 @@ final class BrowserTab: NSObject, Identifiable {
         guard pendingRestore == nil, !isShutDown, webView.url != nil else { return }
         let urlChanged = url != webView.url
         let changed = urlChanged || title != (webView.title ?? "")
+        if urlChanged, !webView.isLoading { handleSameDocumentNavigation(from: url) }
         syncState()
         if changed { markStateChanged() }
         if urlChanged, !webView.isLoading { scheduleSPAVisit() }
@@ -891,6 +1086,11 @@ extension BrowserTab: WKNavigationDelegate {
         // (여기서 다시 불러오면 새 탭 대신 지금 탭이 바뀐다.)
         guard let targetFrame = navigationAction.targetFrame else { return (.allow, preferences) }
         let isMainFrame = targetFrame.isMainFrame
+        if isMainFrame {
+            isBackForwardLoad = navigationAction.navigationType == .backForward
+            // 뒤로·앞으로 이동을 정할 때는 WebKit의 "지금 기록"이 이미 돌아갈 곳으로 바뀌어 있다: 저장하면 돌아갈 곳 위치를 덮어쓴다.
+            if !isBackForwardLoad { rememberScrollOffset() }
+        }
         // 링크를 직접 눌러 가는 이동은 그 누름을 다 쓴 것으로 본다: 이어지는 주소 정리(rewrite)·서버 리다이렉트·
         // 도착한 다른 사이트의 자동 이동이 그 누름으로 앱을 열지 못하게(오늘 리뷰).
         if isMainFrame, navigationAction.navigationType == .linkActivated { lastUserTapAt = nil; inheritedTapAt = nil }
@@ -920,7 +1120,12 @@ extension BrowserTab: WKNavigationDelegate {
             #endif
             // 기다리는 사이 새 이동이 시작됐거나 탭이 닫혔으면 이 이동은 버린다(지난 사이트 규칙을 붙이지 않게).
             guard generation == policyGeneration, !isShutDown else { return (.cancel, preferences) }
-            ContentBlocker.shared.apply(to: webView.configuration.userContentController, host: target.host(), isPrivate: isPrivate)
+            // 이번만 끈 보호는 같은 사이트 안에서만: 다른 사이트로 가면 다시 켠다.
+            if protectionPausedSite != nil, let host = target.host(), !isProtectionPaused(for: host) { protectionPausedSite = nil }
+            ContentBlocker.shared.apply(to: webView.configuration.userContentController, host: target.host(), isPrivate: isPrivate,
+                                        protectionPaused: isProtectionPaused(for: target.host()))
+            let darkMode = target.host().map { SiteSettings.shared.isDarkModeOn($0, isPrivate: isPrivate) } ?? false
+            PageDarkMode.sync(webView.configuration.userContentController, enabled: darkMode)
             if !ContentBlocker.shared.isAdsReady { loadedBeforeBlockerReady = true }
         }
         return (.allow, preferences)
@@ -1005,15 +1210,19 @@ extension BrowserTab: WKNavigationDelegate {
         }
         if SettingsKey.bool(SettingsKey.stripTrackingParameters) {
             // 추적용 중간 주소(google.com/url?q= 등)와 AMP 뷰어 주소는 실제 주소로, 그다음 추적 파라미터를 지운다.
-            if let inner = LinkUnwrapper.unwrap(result) { result = inner }
-            if let original = LinkUnwrapper.deAMP(result) { result = original }
-            if let cleaned = TrackingParameters.clean(result) { result = cleaned }
+            let before = result
+            // 중간 주소 안의 중간 주소도 끝까지(발자국 미리보기·공유와 같은 결과, 12/17 리뷰).
+            result = TrackingParameters.fullyCleaned(result)
+            if !isPrivate, result != before {
+                ProtectionStats.shared.recordCleaned(TrackingParameters.removedCount(from: before, to: result))
+            }
         }
         // 방금 https로 바꿔 보낸 사이트가 다시 http로 돌려보내면(서버가 http만 고집) 또 바꾸지 않는다(무한 리디렉션 방지).
         let bouncedBack = upgradedFromHTTP?.host() == result.host() && result.scheme == "http"
         if SettingsKey.bool(SettingsKey.httpsOnly), !bouncedBack, let upgraded = HTTPSUpgrade.upgradedURL(for: result, isPrivate: isPrivate) {
             upgradedFromHTTP = result
             result = upgraded
+            if !isPrivate { ProtectionStats.shared.recordUpgrade() }
         }
         guard result != target else { return nil }
         #if DEBUG
@@ -1056,6 +1265,11 @@ extension BrowserTab: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        // 새 문서: 지난 페이지의 바 색을 다크 모드 계산에 쓰지 않는다. 다크 모드가 꺼진 사이트면 여기서 뒤집기를 끈다
+        // (이동을 정할 때 끄면 취소·다운로드로 끝난 이동에도 지금 페이지 바 색이 바뀌었다, 12/17 리뷰).
+        rawTopColor = nil
+        if !isDarkModeOn { darkModeDecided(applied: false) }
+        startScrollRestoreIfNeeded()
         endPullToRefresh()
         #if DEBUG
         if let navStart { NSLog("[NavTiming] %@ commit %@", url?.host() ?? "-", String(describing: ContinuousClock.now - navStart)) }
@@ -1171,6 +1385,7 @@ extension BrowserTab: WKNavigationDelegate {
         syncState()
         markStateChanged()
         updatePageColor()
+        if webView.url?.host() != nil { PageDarkMode.reconcile(isDarkModeOn, in: webView) }
         // 탭 화면 미리보기: 다 불러온 화면을 찍어 둔다(그림·글꼴이 자리 잡게 잠깐 뒤에).
         snapshotTask?.cancel()
         snapshotTask = Task { [weak self] in
@@ -1261,6 +1476,8 @@ extension BrowserTab: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+        // 취소·실패한 뒤로 가기의 표시가 다음 이동에 남지 않게.
+        isBackForwardLoad = false
         endPullToRefresh()
         syncState()
         // https로 바꿔 연 페이지가 실패하면 HTTP로 계속할지 묻는다.
@@ -1315,15 +1532,22 @@ extension BrowserTab: WKUIDelegate {
     // 기본 메뉴(열기·복사·공유·이미지 저장 등)는 그대로 두고, 링크면 위에 Tiptoe 항목을 얹는다:
     // 뒤에서 새 탭으로·시크릿 탭으로 열기, 추적 파라미터를 뺀 링크 복사·공유.
 
+    // 1.0.2에 넣었지만 completionHandler 형식이 WKUIDelegate와 조금 달라(@MainActor @Sendable) 한 번도 불리지 않았다
+    // ('nearly matches' 경고, 12/14 발견). 1단계에서 미리보기를 지키며 되살림(12/17).
     func webView(_ webView: WKWebView, contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo,
-                 completionHandler: @escaping (UIContextMenuConfiguration?) -> Void) {
+                 completionHandler: @escaping @MainActor @Sendable (UIContextMenuConfiguration?) -> Void) {
         guard let link = elementInfo.linkURL, let scheme = link.scheme?.lowercased(), ["http", "https"].contains(scheme) else {
-            completionHandler(UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { UIMenu(children: $0) })
+            // 링크가 아니면(전화·메일 등) WebKit 기본 메뉴 그대로.
+            completionHandler(nil)
             return
         }
         let clean = TrackingParameters.shareable(link)
         let isPrivate = self.isPrivate
-        completionHandler(UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] suggested in
+        // 미리보기: Safari처럼 링크 페이지를 작게 띄운다(같은 탭 모드의 저장소·차단 규칙). 누르면 이 탭에서 연다.
+        let preview: UIContextMenuContentPreviewProvider = {
+            LinkPreviewController(url: link, isPrivate: isPrivate)
+        }
+        completionHandler(UIContextMenuConfiguration(identifier: link as NSURL, previewProvider: preview) { [weak self] suggested in
             var ours: [UIMenuElement] = [
                 UIAction(title: "새 탭에서 열기", image: UIImage(systemName: "plus.square.on.square")) { _ in
                     self?.onOpenLinkInBackground?(link, false)
@@ -1346,8 +1570,27 @@ extension BrowserTab: WKUIDelegate {
                 let id = action.identifier.rawValue.lowercased()
                 return !(id.contains("copy") && !id.contains("image")) && !id.contains("share")
             }
-            return UIMenu(children: [UIMenu(options: .displayInline, children: ours), UIMenu(options: .displayInline, children: rest)])
+            return UIMenu(children: [UIMenu(title: Self.footprintTitle(for: link), options: .displayInline, children: ours),
+                                     UIMenu(options: .displayInline, children: rest)])
         })
+    }
+
+    /// 발자국 미리보기: 링크를 열기 전에 붙어 있는 추적 항목을 메뉴 머리에 보여 준다(기기 안에서만 계산).
+    static func footprintTitle(for link: URL) -> String {
+        let names = TrackingParameters.footprint(of: link)
+        guard !names.isEmpty else { return "추적 꼬리표가 없는 링크예요" }
+        let shown = names.prefix(3).joined(separator: ", ") + (names.count > 3 ? " 외 \(names.count - 3)개" : "")
+        let action = SettingsKey.bool(SettingsKey.stripTrackingParameters) ? "열거나 복사할 때 지워요" : "추적 파라미터 제거가 꺼져 있어요"
+        return "추적 \(names.count)개가 붙어 있어요: \(shown)\n\(action)"
+    }
+
+    /// 미리보기를 누르면 그 링크를 이 탭에서 연다(Safari와 같게).
+    func webView(_ webView: WKWebView, contextMenuForElement elementInfo: WKContextMenuElementInfo,
+                 willCommitWithAnimator animator: any UIContextMenuInteractionCommitAnimating) {
+        guard let link = elementInfo.linkURL else { return }
+        animator.addCompletion { [weak self] in
+            self?.webView.load(URLRequest(url: link))
+        }
     }
 
     /// window.close(): 소셜 로그인·결제 팝업처럼 페이지가 연 창이 스스로 닫을 때.
@@ -1445,6 +1688,8 @@ extension BrowserTab: UIScrollViewDelegate {
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         if !isUserScrolling { isUserScrolling = true }
+        // 되살리기 시작 직후(밀어서 뒤로 가기의 끝자락)는 직접 스크롤로 치지 않는다.
+        if Date().timeIntervalSince(restoreStartedAt) > 0.4 { userScrolledDuringRestore = true }
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
@@ -1460,6 +1705,8 @@ extension BrowserTab: UIScrollViewDelegate {
         guard !scrollView.isTracking, !scrollView.isDragging, !scrollView.isDecelerating, innerScrollEnd == nil else { return }
         if isUserScrolling { isUserScrolling = false }
         applyPendingFixedBars()
+        // 지금 화면의 위치를 기억해 둔다(뒤로 돌아왔을 때 되살리기용).
+        if let key = webView.url?.absoluteString { storeScrollOffset(scrollView.contentOffset.y, for: key) }
     }
 
     /// 페이지 안쪽 영역이 스크롤됐다(`PageLayoutWatcher`). body 안쪽만 스크롤하는 사이트(티웨이 등)는 페이지 스크롤뷰가

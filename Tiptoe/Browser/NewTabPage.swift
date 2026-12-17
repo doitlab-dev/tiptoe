@@ -16,6 +16,7 @@ struct NewTabPage: View {
     @AppStorage(SettingsKey.newTabShowsProtection) private var showsProtection = true
     @AppStorage(SettingsKey.newTabShowsRecent) private var showsRecent = true
     @State private var isProtectionExpanded = false
+    @State private var isShowingReport = false
     /// 새 탭의 '기본 브라우저로 설정' 안내를 닫았는지. 닫으면 다시 띄우지 않는다(설정 맨 위 카드는 그대로).
     @AppStorage("newTab.defaultBrowserCardDismissed") private var defaultBrowserCardDismissed = false
     @AppStorage(NewTabBackground.versionKey) private var backgroundVersion = 0
@@ -58,6 +59,24 @@ struct NewTabPage: View {
                 .accessibilityLabel("새 탭 배경 바꾸기")
             }
         }
+        .sheet(isPresented: $isShowingReport) {
+            ProtectionReportView()
+        }
+        #if DEBUG
+        .task {
+            // -reportShow: 주간 보호 리포트를 바로 연다(시뮬레이터 확인용, 빈 통계면 예시 값을 넣는다).
+            guard ProcessInfo.processInfo.arguments.contains("-reportShow") else { return }
+            let stats = ProtectionStats.shared
+            if stats.weekDomainCount == 0 {
+                stats.record(120, domains: ["ads.doubleclick.net": 48, "www.google-analytics.com": 31, "pixel.facebook.com": 22,
+                                            "ad.criteo.com": 12, "tr.ads.co.kr": 7])
+                stats.recordCleaned(9)
+                stats.recordUpgrade(); stats.recordUpgrade()
+            }
+            try? await Task.sleep(for: .seconds(1))
+            isShowingReport = true
+        }
+        #endif
         .sheet(isPresented: $isPickingBackground) {
             NavigationStack {
                 NewTabBackgroundPicker { isPickingBackground = false }
@@ -252,6 +271,20 @@ struct NewTabPage: View {
                 Text("막은 수는 실패한 요청을 세는 근사치예요.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                Button {
+                    isShowingReport = true
+                } label: {
+                    HStack {
+                        Text("주간 리포트 보기")
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption.weight(.bold))
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.tiptoeAccent)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
         }
         .padding(.horizontal, 16)

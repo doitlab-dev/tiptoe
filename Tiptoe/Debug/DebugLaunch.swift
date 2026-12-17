@@ -168,6 +168,62 @@ enum DebugLaunch {
             NSLog("[ZoomTest] other=%.2f back=%.2f webView=%.2f", other, tab.pageZoom, tab.webView.pageZoom)
             tab.pageZoom = 1.0
         }
+        if let index = args.firstIndex(of: "-quickAction"), index + 1 < args.count {
+            // 위젯·단축어 동작 흉내: newTab · private · qr · search:<검색어>
+            try? await Task.sleep(for: .seconds(2))
+            let value = args[index + 1]
+            switch value {
+            case "newTab": QuickActionInbox.post(.newTab)
+            case "private": QuickActionInbox.post(.privateTab)
+            case "qr": QuickActionInbox.post(.scanQR)
+            default: if value.hasPrefix("search:") { QuickActionInbox.post(.search(String(value.dropFirst(7)))) }
+            }
+            try? await Task.sleep(for: .seconds(3))
+            NSLog("[QuickAction] tabs=%d selected=%@ private=%@", store.tabs.count, store.selectedTab?.url?.absoluteString ?? "-",
+                  store.selectedTab?.isPrivate == true ? "Y" : "N")
+        }
+        if args.contains("-isolationTest") {
+            // 그룹별 로그인 격리: 격리 그룹 탭에서 쿠키를 심고, 일반 탭·그룹 밖으로 옮긴 탭에서 안 보이는지.
+            try? await Task.sleep(for: .seconds(2))
+            let group = store.addGroup(name: "격리 시험")
+            store.setIsolation(group.id, true)
+            let body = "document.body.innerText.replace(/\\s+/g, ' ')"
+            func read(_ tab: BrowserTab) async -> String {
+                (try? await tab.webView.evaluateJavaScript(body)) as? String ?? "-"
+            }
+            let isolated = store.newTab(url: URL(string: "https://httpbin.org/cookies/set?tiptoe=isolated")!, groupID: group.id)
+            try? await Task.sleep(for: .seconds(5))
+            NSLog("[Isolation] isolated tab store=%@ cookies=%@", isolated.activeStoreID?.uuidString ?? "default", await read(isolated))
+            let normal = store.newTab(url: URL(string: "https://httpbin.org/cookies")!)
+            try? await Task.sleep(for: .seconds(5))
+            NSLog("[Isolation] normal tab cookies=%@", await read(normal))
+            store.select(isolated)
+            store.move(isolated, to: nil)
+            let moved = store.tab(id: isolated.id)!
+            moved.load(URL(string: "https://httpbin.org/cookies")!)
+            try? await Task.sleep(for: .seconds(5))
+            NSLog("[Isolation] moved out same=%@ store=%@ cookies=%@", moved === isolated ? "Y" : "N",
+                  moved.activeStoreID?.uuidString ?? "default", await read(moved))
+            store.deleteGroup(group.id)
+        }
+        if args.contains("-darkTest") {
+            // 사이트별 다크 모드: 연 페이지(-open)에서 켜고, 다시 불러와도 유지되는지 본다. 끝나면 끈다.
+            try? await Task.sleep(for: .seconds(5))
+            guard let tab = store.selectedTab else { return }
+            tab.setDarkMode(true)
+            try? await Task.sleep(for: .seconds(2))
+            NSLog("[DarkTest] on, pageColor=%@", String(describing: tab.pageColor))
+            try? await Task.sleep(for: .seconds(4))
+            tab.reload()
+            try? await Task.sleep(for: .seconds(5))
+            NSLog("[DarkTest] reloaded, pageColor=%@", String(describing: tab.pageColor))
+            if args.contains("-darkOff") { tab.setDarkMode(false) }
+        }
+        if args.contains("-readerTest") {
+            try? await Task.sleep(for: .seconds(6))
+            let article = await store.selectedTab?.extractArticle()
+            NSLog("[ReaderTest] title=%@ length=%d head=%@", article?.title ?? "nil", article?.contentHTML.count ?? -1, String(article?.contentHTML.prefix(1200) ?? ""))
+        }
         if args.contains("-pdfTest") {
             // 페이지 PDF 저장: 다 불러온 뒤 저장하고 다운로드 폴더를 확인(-open이 탭을 새로 만들 수 있어 기다린 뒤에 고른다)
             try? await Task.sleep(for: .seconds(8))

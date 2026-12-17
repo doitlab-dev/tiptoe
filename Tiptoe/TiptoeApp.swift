@@ -85,6 +85,12 @@ struct TiptoeApp: App {
                 OpenedFiles.removeUnused(keeping: created.tabs.compactMap(\.url) + opened)
                 TabSnapshots.removeUnused(keeping: Set(created.tabs.filter { !$0.isPrivate }.map(\.id)))
                 store = created
+                // 어느 그룹도 쓰지 않는 로그인 격리 저장소 정리(그룹을 닫은 뒤 남은 것 등).
+                // 앱을 켜자마자 부르면 WebKit이 준비되기 전이라 저장소 목록 조회가 크래시한다(12/17 시뮬레이터): 첫 화면이 뜬 뒤에.
+                Task {
+                    try? await Task.sleep(for: .seconds(8))
+                    await created.removeUnusedIsolatedStores()
+                }
                 DownloadManager.shared.store = created
                 BackgroundPlayback.shared.start(store: created)
                 SettingsSync.start()

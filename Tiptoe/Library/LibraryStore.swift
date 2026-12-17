@@ -272,6 +272,8 @@ final class LibraryStore {
         }
         save()
         reload()
+        // 열린 탭 쪽의 "최근 닫은 탭"도 방문 기록이라 같이 지운다(TabStore가 듣는다).
+        NotificationCenter.default.post(name: .tiptoeHistoryCleared, object: nil)
     }
 
     /// 최근 방문 (같은 주소는 한 번만).
@@ -380,4 +382,9 @@ final class LibraryStore {
         for (title, url) in visits { recordVisit(url: URL(string: url)!, title: title) }
     }
     #endif
+}
+
+extension Notification.Name {
+    /// 방문 기록을 지웠다(설정 > 데이터 관리, 보관함 등).
+    static let tiptoeHistoryCleared = Notification.Name("tiptoeHistoryCleared")
 }

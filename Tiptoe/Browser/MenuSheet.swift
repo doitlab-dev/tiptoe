@@ -12,6 +12,8 @@ struct MenuSheet: View {
     let onShowSettingsPage: (SettingsPage) -> Void
     /// 사이트 보호 시트 (주소창에서 옮겨 옴: 2026-11-25, 바를 단순하게).
     let onShowSiteSheet: () -> Void
+    /// 읽기 모드.
+    let onShowReader: () -> Void
     /// 흔적 지우기 (확인 후 시트를 닫고 실행).
     let onEraseTrail: (TrailEraser.Scope) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -61,6 +63,9 @@ struct MenuSheet: View {
                         }
                         .disabled(tab.url?.host() == nil)  // 받은 문서(file://)는 북마크하지 않는다
                     }
+                    Divider().padding(.leading, 52)
+                    row("읽기 모드", "doc.plaintext") { dismissThen(onShowReader) }
+                        .disabled(tab.url?.host() == nil)
                     Divider().padding(.leading, 52)
                     row("페이지에서 찾기", "doc.text.magnifyingglass") { dismissThen { tab.showFindInPage() } }
                         .disabled(tab.url == nil)
@@ -226,7 +231,8 @@ struct MenuSheet: View {
     /// 사이트 보호: 이 페이지에서 막은 수와 보호 상태. 누르면 사이트 보호 시트.
     private var protectionRow: some View {
         let host = tab.url?.host() ?? ""
-        let isOn = SiteSettings.shared.isProtectionOn(host, isPrivate: tab.isPrivate)
+        let isOn = tab.isProtectionActive
+        let paused = tab.isProtectionPaused(for: host)
         let blocker = ContentBlocker.shared
         return Button { dismissThen(onShowSiteSheet) } label: {
             HStack(spacing: 14) {
@@ -242,7 +248,7 @@ struct MenuSheet: View {
                     ProgressView().controlSize(.small)
                     Text("준비 중").foregroundStyle(.secondary)
                 } else {
-                    Text(!isOn ? "꺼짐" : tab.blockedCount > 0 ? "\(tab.blockedCount)개 막음" : "켜짐")
+                    Text(paused ? "이번만 꺼짐" : !isOn ? "꺼짐" : tab.blockedCount > 0 ? "\(tab.blockedCount)개 막음" : "켜짐")
                         .foregroundStyle(.secondary)
                 }
                 Image(systemName: "chevron.right")

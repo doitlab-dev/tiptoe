@@ -47,7 +47,7 @@ struct HomepageSettingsView: View {
                     if !draft.isEmpty && resolved == nil {
                         Text("올바른 웹 주소를 입력하세요.").foregroundStyle(.red)
                     } else {
-                        Text("홈페이지는 메뉴의 \"홈페이지\"와, 탭이 하나도 없을 때 처음 여는 탭에 쓰여요. 새 탭에서도 열려면 설정 > 탭 > 새 탭을 열면에서 \"홈페이지\"를 고르세요.")
+                        Text("홈페이지는 메뉴의 \"홈페이지\"와, 탭이 하나도 없을 때 처음 여는 탭에 쓰여요. 새 탭에서도 열려면 메뉴 > 탭 > 새 탭을 열면에서 \"홈페이지\"를 고르세요.")
                     }
                 }
             }

@@ -15,6 +15,7 @@ struct SiteSheet: View {
         if let failure = blocker.failure { return failure }
         if blocker.isPreparing { return "차단 목록을 준비하고 있어요 · 업데이트 뒤 처음 한 번, 30초쯤 걸려요" }
         if !settings.isProtectionOn(host, isPrivate: tab.isPrivate) { return "이 사이트에서는 보호가 꺼져 있어요" }
+        if tab.isProtectionPaused(for: host) { return "이 탭에서만 잠시 껐어요 · 다른 사이트로 가거나 탭을 닫으면 다시 켜져요" }
         return "광고·추적기 차단이 켜져 있어요 · 막은 수는 근사치예요"
     }
 
@@ -61,7 +62,7 @@ struct SiteSheet: View {
 
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 10) {
-                        ProtectionMark(isOn: settings.isProtectionOn(host, isPrivate: tab.isPrivate), size: 30)
+                        ProtectionMark(isOn: tab.isProtectionActive, size: 30)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(tab.blockedCount > 0 ? "이 페이지에서 \(tab.blockedCount)개를 막았어요" : "이 페이지에서 막은 항목이 없어요")
                                 .font(.body.weight(.semibold))
@@ -75,12 +76,14 @@ struct SiteSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
 
+                pauseCard
+
                 if !tab.blockedDomains.isEmpty { blockedDomainsCard }
 
                 VStack(spacing: 0) {
                     toggleRow("이 사이트에서 보호", "끄면 광고·추적기를 막지 않아요",
                               isOn: Binding(get: { settings.isProtectionOn(host, isPrivate: tab.isPrivate) },
-                                            set: { settings.setProtection($0, for: host, isPrivate: tab.isPrivate); tab.reapplyContentRules() }))
+                                            set: { tab.setSiteProtection($0) }))
                     Divider().padding(.leading, 16)
                     toggleRow("JavaScript", "끄면 일부 기능이 동작하지 않을 수 있어요",
                               isOn: Binding(get: { settings.isJavaScriptOn(host, isPrivate: tab.isPrivate) },
@@ -89,6 +92,9 @@ struct SiteSheet: View {
                     toggleRow("쿠키 동의 배너 숨기기", "동의 팝업을 자동으로 가려요",
                               isOn: Binding(get: { settings.isCookieBannerHidingOn(host, isPrivate: tab.isPrivate) },
                                             set: { settings.setCookieBannerHiding($0, for: host, isPrivate: tab.isPrivate); tab.reapplyContentRules() }))
+                    Divider().padding(.leading, 16)
+                    toggleRow("다크 모드", "밝은 사이트를 어둡게 보여 줘요. 원래 어두운 사이트는 그대로예요",
+                              isOn: Binding(get: { tab.isDarkModeOn }, set: { tab.setDarkMode($0) }))
                     if !tab.isPrivate {
                         Divider().padding(.leading, 16)
                         toggleRow("흔적 지우기에서 지키기", "켜면 흔적을 지워도 이 사이트 로그인은 남아요",
@@ -124,6 +130,42 @@ struct SiteSheet: View {
         .background(Color(.systemGroupedBackground))
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+    }
+
+    /// 이번만 보호 끄기: 사이트가 깨질 때 이 탭에서만 잠깐 끈다(사이트 예외처럼 계속 남지 않음).
+    /// 사이트 보호를 아예 꺼 둔 곳에서는 보이지 않는다.
+    @ViewBuilder
+    private var pauseCard: some View {
+        if settings.isProtectionOn(host, isPrivate: tab.isPrivate) {
+            let paused = tab.isProtectionPaused(for: host)
+            Button {
+                if paused { tab.resumeProtection() } else { tab.pauseProtectionOnce() }
+                dismiss()
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: paused ? "arrow.clockwise" : "pause.circle")
+                        .font(.system(size: 20))
+                        .foregroundStyle(Color.tiptoeAccent)
+                        .frame(width: 26)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(paused ? "보호 다시 켜기" : "이번만 보호 끄기")
+                            .foregroundStyle(.primary)
+                        Text(paused ? "이 탭에서 다시 광고·추적기를 막아요" : "페이지가 깨질 때 이 탭에서만 잠깐 꺼요. 다른 사이트로 가거나 탭을 닫으면 다시 켜져요")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.leading)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .disabled(tab.url == nil)
+        }
     }
 
     /// 이 사이트에서 직접 숨긴 요소들. 하나씩 또는 모두 되돌린다.

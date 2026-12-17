@@ -12,6 +12,7 @@ final class SavedTab {
     var order: Int = 0
     var lastActiveAt: Date = Date()
     var isSelected: Bool = false
+    var isPinned: Bool = false
     /// WKWebView 뒤로/앞으로 기록. 기기 안에서만 의미가 있다(동기화 대상 아님).
     @Attribute(.externalStorage) var interactionState: Data?
 
@@ -25,6 +26,8 @@ final class SavedTabGroup {
     var colorRaw: String = GroupColor.purple.rawValue
     var order: Int = 0
     var isCollapsed: Bool = false
+    /// 로그인 따로 쓰기: 그룹 전용 저장소 식별자(nil = 기본 저장소). 저장소는 기기 안에만 있다.
+    var isolatedStoreID: UUID?
 
     init() {}
 }
@@ -44,12 +47,14 @@ final class TabPersistence {
     struct Snapshot {
         var tabs: [SavedTab]
         var groups: [SavedTabGroup]
+        /// 탭·그룹을 모두 읽었는지(읽기 실패를 빈 목록과 구별, 격리 저장소 정리 판단용).
+        var isComplete = true
     }
 
     func load() -> Snapshot {
-        let tabs = (try? context.fetch(FetchDescriptor<SavedTab>(sortBy: [SortDescriptor(\.order)]))) ?? []
-        let groups = (try? context.fetch(FetchDescriptor<SavedTabGroup>(sortBy: [SortDescriptor(\.order)]))) ?? []
-        return Snapshot(tabs: tabs, groups: groups)
+        let tabs = try? context.fetch(FetchDescriptor<SavedTab>(sortBy: [SortDescriptor(\.order)]))
+        let groups = try? context.fetch(FetchDescriptor<SavedTabGroup>(sortBy: [SortDescriptor(\.order)]))
+        return Snapshot(tabs: tabs ?? [], groups: groups ?? [], isComplete: tabs != nil && groups != nil)
     }
 
     /// 현재 상태를 그대로 반영한다: 있는 건 고치고, 없는 건 만들고, 사라진 건 지운다.
@@ -74,6 +79,7 @@ final class TabPersistence {
             saved.order = index
             saved.lastActiveAt = tab.lastActiveAt
             saved.isSelected = tab.id == selectedID
+            saved.isPinned = tab.isPinned
             // interactionState는 탭마다 뒤로/앞으로 기록 전체를 직렬화한다: 바뀐 탭만.
             if full || saved.interactionState == nil || savedRevisions[tab.id] != tab.stateRevision {
                 saved.interactionState = tab.interactionStateData
@@ -95,6 +101,7 @@ final class TabPersistence {
             saved.colorRaw = group.color.rawValue
             saved.order = index
             saved.isCollapsed = group.isCollapsed
+            saved.isolatedStoreID = group.storeID
         }
         groupByID.values.forEach(context.delete)
 

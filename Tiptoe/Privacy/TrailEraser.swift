@@ -23,12 +23,17 @@ enum TrailEraser {
             TabSnapshots.removeAll()
         }
         library.clearHistory(since: nil)
+        tabs.clearRecentlyClosed()
+        // 막은 도메인 목록은 어떤 사이트를 다녔는지 짐작하게 하므로 같이 지운다(숫자 통계는 남긴다, 12/17 리뷰).
+        ProtectionStats.shared.clearDomains()
 
         let store = WKWebsiteDataStore.default()
         let kept = SiteSettings.shared
         let records = await store.dataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes())
         let toRemove = records.filter { !kept.isKeptOnErase($0.displayName) }
         await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: toRemove)
+        // 로그인 따로 쓰는 그룹의 저장소도 같은 기준으로(지킬 사이트는 남긴다).
+        await tabs.eraseIsolatedStores { kept.isKeptOnErase($0) }
         // 지킨 사이트도 캐시는 지운다(로그인과 상관없음).
         await store.removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeFetchCache],
                                modifiedSince: .distantPast)

@@ -32,6 +32,12 @@ enum TabSnapshots {
         UIImage(contentsOfFile: file(for: id).path)
     }
 
+    /// 탭 하나의 그림을 지운다(로그인 저장소가 바뀌어 이전 화면을 남기지 않을 때).
+    static func remove(for id: UUID) {
+        let target = file(for: id)
+        queue.async { try? FileManager.default.removeItem(at: target) }
+    }
+
     /// 열린 탭이 아닌 그림을 지운다(앱 시작 때).
     static func removeUnused(keeping ids: Set<UUID>) {
         let folder = folder

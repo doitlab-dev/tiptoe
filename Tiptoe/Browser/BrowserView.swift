@@ -4,6 +4,8 @@ import SwiftUI
 struct BrowserView: View {
     let store: TabStore
     @State private var isShowingTabs = false
+    @State private var isScanningQR = false
+    @State private var scannedQR: String?
     @State private var showsPrivateTabs = false
     @Environment(\.horizontalSizeClass) private var sizeClass
     /// iPad 넓은 화면의 왼쪽 탭 사이드바를 보이는지(기억).
@@ -103,9 +105,59 @@ struct BrowserView: View {
             try? await Task.sleep(for: .seconds(1.5))
             withAnimation(.snappy) { store.checkStaleTabs() }
         }
+        // 위젯·제어 센터·단축어(`QuickActions`). 앱이 막 켜졌으면 화면이 뜬 뒤 쌓인 것부터.
+        .onAppear { handleQuickActions() }
+        .onReceive(NotificationCenter.default.publisher(for: QuickActionInbox.notification)) { _ in handleQuickActions() }
+        .sheet(isPresented: $isScanningQR, onDismiss: {
+            guard let text = scannedQR else { return }
+            scannedQR = nil
+            // 지금 보던 모드(일반/시크릿)를 따른다: 시크릿 중에 연 QR이 일반 기록에 남지 않게(12/17 리뷰).
+            let isPrivate = store.selectedTab?.isPrivate == true
+            Task { await QRScannerSheet.handle(text) { url in store.newTab(url: url, isPrivate: isPrivate) } }
+        }) {
+            QRScannerSheet { scannedQR = $0 }
+        }
         #if DEBUG
         .task { await DebugLaunch.run(store: store, showTabs: { isShowingTabs = true }) }
         #endif
+    }
+
+    private func handleQuickActions() {
+        let actions = QuickActionInbox.takeAll()
+        guard !actions.isEmpty else { return }
+        // 잠겨 있으면 푼 뒤에(시크릿 탭·검색이 잠금 뒤에서 열리지 않게).
+        AppLock.shared.runWhenUnlocked {
+            for action in actions { perform(action) }
+        }
+    }
+
+    private func perform(_ action: QuickAction) {
+        let wasShowingTabs = isShowingTabs
+        isShowingTabs = false
+        // 검색·주소 열기는 지금 보던 모드를 따른다(시크릿 중이면 시크릿 탭으로).
+        let inPrivate = store.selectedTab?.isPrivate == true
+        switch action {
+        case .newTab:
+            store.newTab()
+            store.wantsAddressFocus = true
+        case .privateTab:
+            store.newTab(isPrivate: true)
+            // 시크릿 잠금이 걸려 있으면 잠금 창 뒤에서 키보드를 올리지 않는다(12/17 리뷰). 풀면 바로 입력하면 된다.
+            if !AppLock.shared.needsLock(showingPrivate: true) { store.wantsAddressFocus = true }
+        case .search(let query):
+            if let url = AddressResolver.resolve(query) { store.newTab(url: url, isPrivate: inPrivate) }
+        case .open(let url):
+            guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return }
+            store.newTab(url: url, isPrivate: inPrivate)
+        case .scanQR:
+            guard QRScannerSheet.isAvailable else { store.offerNotice("이 기기에서는 QR 코드를 읽을 수 없어요"); return }
+            // 탭 화면(전체 화면)이 닫히는 중에 시트를 띄우면 안 뜬다: 닫힌 뒤에.
+            let wait = wasShowingTabs ? 600 : 0
+            Task {
+                try? await Task.sleep(for: .milliseconds(wait))
+                isScanningQR = true
+            }
+        }
     }
 }
 
@@ -123,6 +175,7 @@ struct BrowserScreen: View {
     @FocusState private var isEditingAddress: Bool
     @State private var isShowingMenu = false
     @State private var isShowingSiteSheet = false
+    @State private var readerArticle: ReaderArticle?
     @State private var isShowingDownloads = false
     @State private var isShowingSettings = false
     /// 메뉴의 설정 칸에서 바로 여는 설정 화면.
@@ -164,7 +217,7 @@ struct BrowserScreen: View {
         return Group {
             Button("새 탭") { store.newTab(groupID: tab.isPrivate ? nil : tab.groupID, isPrivate: tab.isPrivate) }.keyboardShortcut("t", modifiers: .command)
             Button("새 시크릿 탭") { store.newTab(isPrivate: true) }.keyboardShortcut("n", modifiers: [.command, .shift])
-            Button("탭 닫기") { store.closeWithUndo([tab]) }.keyboardShortcut("w", modifiers: .command)
+            Button("탭 닫기") { store.closeByUser(tab) }.keyboardShortcut("w", modifiers: .command)
             Button("주소 입력") { isEditingAddress = true }.keyboardShortcut("l", modifiers: .command)
             Button("새로고침") { tab.reload() }.keyboardShortcut("r", modifiers: .command)
             Button("뒤로") { tab.goBack() }.keyboardShortcut("[", modifiers: .command)
@@ -365,6 +418,15 @@ struct BrowserScreen: View {
             }
         }
         #endif
+        .onChange(of: store.wantsAddressFocus, initial: true) { _, wants in
+            guard wants else { return }
+            store.wantsAddressFocus = false
+            Task {
+                // 새 탭 화면이 자리 잡은 뒤에 키보드를 올린다.
+                try? await Task.sleep(for: .milliseconds(350))
+                isEditingAddress = true
+            }
+        }
         .sheet(isPresented: $isShowingMenu, onDismiss: {
             let action = afterMenu
             afterMenu = nil
@@ -378,6 +440,7 @@ struct BrowserScreen: View {
                 onShowDownloads: { isShowingDownloads = true },
                 onShowSettingsPage: { settingsPage = $0 },
                 onShowSiteSheet: { isShowingSiteSheet = true },
+                onShowReader: { openReader() },
                 onEraseTrail: { scope in
                     isEditingAddress = false
                     Task {
@@ -386,6 +449,18 @@ struct BrowserScreen: View {
                     }
                 }
             )
+        }
+        #if DEBUG
+        .task {
+            guard ProcessInfo.processInfo.arguments.contains("-readerShow") else { return }
+            try? await Task.sleep(for: .seconds(7))
+            openReader()
+        }
+        #endif
+        // 탭이 바뀌면(시크릿 잠금의 '일반 탭으로' 등) 읽던 본문을 닫는다: 시크릿 본문이 일반 탭 위에 남지 않게(12/17 리뷰).
+        .onChange(of: store.selectedTab?.id) { readerArticle = nil }
+        .fullScreenCover(item: $readerArticle) { article in
+            ReaderView(article: article, isPrivate: tab.isPrivate) { url in tab.load(url) }
         }
         .sheet(isPresented: $isShowingSiteSheet) {
             SiteSheet(tab: tab)
@@ -416,6 +491,23 @@ struct BrowserScreen: View {
         #endif
         .sheet(item: $libraryRequest) { section in
             LibraryView(initialSection: section) { url in tab.load(url) }
+        }
+    }
+
+    /// 읽기 모드: 본문을 뽑아 전체 화면으로. 기사로 보기 어려운 페이지면 알림만.
+    private func openReader() {
+        isEditingAddress = false
+        let source = tab
+        let sourceURL = tab.url
+        Task {
+            // 뽑는 동안 다른 탭으로 바꾸거나 다른 페이지로 갔으면 버린다(캡처한 tab이 아니라 지금 고른 탭과 비교, 12/17 리뷰).
+            let article = await source.extractArticle()
+            guard store.selectedTab === source, source.url == sourceURL else { return }
+            if let article {
+                readerArticle = article
+            } else {
+                store.offerNotice("이 페이지는 읽기 모드로 볼 수 없어요")
+            }
         }
     }
 

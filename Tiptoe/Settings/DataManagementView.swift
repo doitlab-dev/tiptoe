@@ -120,14 +120,18 @@ struct DataManagementView: View {
     }
 
     private func refresh() async {
-        siteRecords = await store.dataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes())
-            .sorted { $0.displayName < $1.displayName }
+        var records = await store.dataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes())
+        // 로그인 따로 쓰는 그룹에만 있는 사이트도 목록에 넣는다(같은 이름은 한 줄, 지우면 모든 저장소에서, 12/17 리뷰).
+        var seen = Set(records.map(\.displayName))
+        for record in await IsolatedStores.allRecords() where seen.insert(record.displayName).inserted { records.append(record) }
+        siteRecords = records.sorted { $0.displayName < $1.displayName }
         faviconBytes = FaviconLoader.shared.diskUsage()
         isLoading = false
     }
 
     private func remove(_ record: WKWebsiteDataRecord) async {
-        await store.removeData(ofTypes: record.dataTypes, for: [record])
+        await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: [record])
+        await IsolatedStores.removeSite(named: [record.displayName])
         await refresh()
     }
 
@@ -148,9 +152,11 @@ struct DataManagementView: View {
         case .historyAll: library.clearHistory(since: nil)
         case .siteData:
             await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+            await IsolatedStores.eraseAll()
         case .cache:
             await store.removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeFetchCache],
                                    modifiedSince: .distantPast)
+            await IsolatedStores.clearAllCaches()
             TabSnapshots.removeAll()  // 탭 화면 미리보기 그림
         case .favicons: FaviconLoader.shared.clearDiskCache()
         case .stats: ProtectionStats.shared.reset()
@@ -159,6 +165,7 @@ struct DataManagementView: View {
             await BrowserTab.clearPrivateSessionData()
             library.clearHistory(since: nil)
             await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+            await IsolatedStores.eraseAll()
             FaviconLoader.shared.clearDiskCache()
             ProtectionStats.shared.reset()
             TabSnapshots.removeAll()
@@ -175,7 +182,7 @@ struct SiteSettingsListView: View {
     private let settings = SiteSettings.shared
 
     private var hosts: [String] {
-        Array(settings.protectionOff.union(settings.javaScriptOff).union(settings.cookieBannerHidingOff)).sorted()
+        Array(settings.protectionOff.union(settings.javaScriptOff).union(settings.cookieBannerHidingOff).union(settings.darkModeOn)).sorted()
     }
 
     var body: some View {
@@ -204,13 +211,17 @@ struct SiteSettingsListView: View {
         if !settings.isProtectionOn(host) { off.append("보호") }
         if !settings.isJavaScriptOn(host) { off.append("JavaScript") }
         if !settings.isCookieBannerHidingOn(host) { off.append("쿠키 배너 숨기기") }
-        return off.joined(separator: " · ") + " 꺼짐"
+        var parts: [String] = []
+        if !off.isEmpty { parts.append(off.joined(separator: " · ") + " 꺼짐") }
+        if settings.isDarkModeOn(host) { parts.append("다크 모드 켜짐") }
+        return parts.joined(separator: " / ")
     }
 
     private func reset(_ host: String) {
         settings.setProtection(true, for: host)
         settings.setJavaScript(true, for: host)
         settings.setCookieBannerHiding(true, for: host)
+        settings.setDarkMode(false, for: host)
         ContentBlocker.shared.reapplyAll()
     }
 }

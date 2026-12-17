@@ -24,7 +24,7 @@ enum HTTPSUpgrade {
     }
 
     /// 내부망·로컬 주소는 HTTPS가 없는 게 보통이라 바꾸지 않는다.
-    static func isLocal(_ host: String) -> Bool {
+    nonisolated static func isLocal(_ host: String) -> Bool {
         if host == "localhost" || host.hasSuffix(".local") || host.hasSuffix(".localhost") || !host.contains(".") {
             return true
         }

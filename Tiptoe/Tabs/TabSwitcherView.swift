@@ -27,6 +27,8 @@ struct TabSwitcherView: View {
 
     /// 카드형에서 고른 그룹 칩 (nil = 전체).
     @State private var chipGroupID: UUID?
+    /// 로그인 따로 쓰기를 켜거나 끄려는 그룹(확인 창).
+    @State private var isolationTarget: TabGroup?
     /// 드래그 중 손가락이 올라가 있는 칩·그룹 머리글 (강조 표시용). `.some(nil)` = 그룹 없음.
     @State private var dropTargetGroup: UUID??
     @State private var searchText = ""
@@ -86,6 +88,20 @@ struct TabSwitcherView: View {
         .onChange(of: store.groups) {
             if let id = chipGroupID, store.group(id) == nil { chipGroupID = nil }
         }
+        .confirmationDialog(isolationTarget.map { $0.isolatesData ? "'\($0.name)' 로그인 합치기" : "'\($0.name)' 로그인 따로 쓰기" } ?? "",
+                            isPresented: Binding(get: { isolationTarget != nil }, set: { if !$0 { isolationTarget = nil } }),
+                            titleVisibility: .visible, presenting: isolationTarget) { group in
+            if group.isolatesData {
+                Button("끄고 이 그룹 로그인 지우기", role: .destructive) { store.setIsolation(group.id, false) }
+            } else {
+                Button("로그인 따로 쓰기 켜기") { store.setIsolation(group.id, true) }
+            }
+            Button("취소", role: .cancel) {}
+        } message: { group in
+            Text(group.isolatesData
+                 ? "이 그룹 탭은 다른 탭과 같은 로그인을 쓰게 돼요. 이 그룹에만 있던 로그인·사이트 데이터는 지워져요."
+                 : "이 그룹 탭은 쿠키·로그인을 따로 보관해요. 같은 사이트에 다른 계정으로 로그인할 수 있어요. 열린 탭은 다시 불러오고 로그인은 새로 해야 해요.")
+        }
         #if DEBUG
         .task {
             // -swipeOpen: 첫 카드·줄의 닫기 칸을 열어 둔다(시뮬레이터에서 밀기 화면 확인용).
@@ -106,6 +122,7 @@ struct TabSwitcherView: View {
                 .font(.title3)
                 .foregroundStyle(.secondary)
             Spacer()
+            if !showsPrivate { moreMenu }
             Button("완료") { dismiss() }
                 .font(.body.weight(.semibold))
                 .padding(.horizontal, 16)
@@ -118,6 +135,54 @@ struct TabSwitcherView: View {
         .padding(.trailing, 16)
         .padding(.top, 12)
         .padding(.bottom, 10)
+    }
+
+    /// 탭 화면 머리의 "더보기": 최근 닫은 탭, 중복 탭 정리, 보관한 그룹.
+    private var moreMenu: some View {
+        Menu {
+            Section("최근 닫은 탭") {
+                if store.recentlyClosed.isEmpty {
+                    Text("없음")
+                } else {
+                    ForEach(store.recentlyClosed.prefix(10)) { item in
+                        Button {
+                            withAnimation(.snappy) { store.reopenClosed(item.id) }
+                        } label: {
+                            Text(item.title.isEmpty ? (item.url?.host() ?? "새 탭") : item.title)
+                            if let host = item.url?.host() { Text(host) }
+                        }
+                    }
+                }
+            }
+            let duplicates = store.duplicateTabs.count
+            if duplicates > 0 {
+                Section {
+                    Button("중복 탭 \(duplicates)개 닫기", systemImage: "square.on.square.dashed") {
+                        withAnimation(.snappy) { store.closeDuplicates() }
+                    }
+                }
+            }
+            if !store.archivedGroups.isEmpty {
+                Section("보관한 그룹") {
+                    ForEach(store.archivedGroups) { archived in
+                        Menu("\(archived.name) · \(archived.items.count)개") {
+                            Button("다시 열기", systemImage: "arrow.uturn.backward") {
+                                withAnimation(.snappy) { store.restoreArchivedGroup(archived.id) }
+                            }
+                            Button("삭제", systemImage: "trash", role: .destructive) {
+                                store.deleteArchivedGroup(archived.id)
+                            }
+                        }
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.body.weight(.semibold))
+                .frame(width: 40, height: 40)
+                .tiptoeGlass(in: Circle())
+        }
+        .accessibilityLabel("탭 더보기")
     }
 
     // MARK: - 카드형
@@ -176,7 +241,7 @@ struct TabSwitcherView: View {
                 }
                 ForEach(store.groups) { group in
                     chip(title: group.name, count: store.tabs(in: group.id).count, color: group.color.color,
-                         selected: chipGroupID == group.id, targeted: dropTargetGroup == .some(group.id)) {
+                         selected: chipGroupID == group.id, targeted: dropTargetGroup == .some(group.id), isolated: group.isolatesData) {
                         chipGroupID = group.id
                     }
                     .contextMenu { groupMenu(group) }
@@ -201,7 +266,7 @@ struct TabSwitcherView: View {
         .padding(.bottom, 10)
     }
 
-    private func chip(title: String, count: Int, color: Color?, selected: Bool, targeted: Bool = false,
+    private func chip(title: String, count: Int, color: Color?, selected: Bool, targeted: Bool = false, isolated: Bool = false,
                       action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 6) {
@@ -209,6 +274,9 @@ struct TabSwitcherView: View {
                     Circle().fill(selected ? Color.white : color).frame(width: 8, height: 8)
                 }
                 Text(title).lineLimit(1)
+                if isolated {
+                    Image(systemName: "person.badge.key").font(.caption).accessibilityLabel("로그인 따로 씀")
+                }
                 Text("\(count)").opacity(0.65)
             }
             .font(.subheadline.weight(selected ? .semibold : .medium))
@@ -307,11 +375,19 @@ struct TabSwitcherView: View {
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color(.secondarySystemGroupedBackground))
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                Button("닫기", role: .destructive) { closeTab(tab) }
+                if !tab.isPinned {
+                    Button("닫기", role: .destructive) { closeTab(tab) }
+                }
                 if !tab.isPrivate {
                     Button("그룹") { groupPickTab = tab }
                         .tint(Color.tiptoeAccent)
                 }
+            }
+            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                Button(tab.isPinned ? "고정 해제" : "고정") {
+                    withAnimation(.snappy) { store.setPinned(tab, !tab.isPinned) }
+                }
+                .tint(.orange)
             }
             // 끌 수 없는 환경(VoiceOver 등)에서도 순서를 바꿀 수 있게.
             .accessibilityActions {
@@ -359,6 +435,12 @@ struct TabSwitcherView: View {
             Text(group?.name ?? "그룹 없음")
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(1)
+            if group?.isolatesData == true {
+                Image(systemName: "person.badge.key")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("로그인 따로 씀")
+            }
             Text("\(count)").font(.subheadline).foregroundStyle(.secondary)
             Spacer(minLength: 0)
             if let group {
@@ -534,6 +616,9 @@ struct TabSwitcherView: View {
 
     @ViewBuilder
     private func tabMenu(_ tab: BrowserTab) -> some View {
+        Button(tab.isPinned ? "고정 해제" : "고정", systemImage: tab.isPinned ? "pin.slash" : "pin") {
+            withAnimation(.snappy) { store.setPinned(tab, !tab.isPinned) }
+        }
         if !tab.isPrivate {
             Menu("그룹으로 이동", systemImage: "folder") {
                 ForEach(store.groups) { group in
@@ -653,6 +738,18 @@ struct TabSwitcherView: View {
             }
         }
         Divider()
+        Button(group.isolatesData ? "로그인 따로 쓰기 끄기" : "로그인 따로 쓰기", systemImage: "person.badge.key") {
+            isolationTarget = group
+        }
+        if group.isolatesData {
+            Button("이 그룹 로그인 지우기", systemImage: "person.crop.circle.badge.xmark", role: .destructive) {
+                Task { await store.clearIsolatedData(group.id) }
+            }
+        }
+        Divider()
+        Button("그룹 보관 (탭 닫고 나중에 다시 열기)", systemImage: "archivebox") {
+            withAnimation(.snappy) { store.archiveGroup(group.id) }
+        }
         Button("그룹 해제 (탭은 유지)", systemImage: "folder.badge.minus") {
             withAnimation(.snappy) { store.deleteGroup(group.id) }
         }
@@ -742,6 +839,11 @@ struct TabSwitcherView: View {
     private func closeTab(_ tab: BrowserTab) {
         // 밀어서 닫기와 X 버튼이 겹쳐 두 번 불려도 한 번만 처리한다.
         guard store.tabs.contains(where: { $0.id == tab.id }) else { return }
+        // 고정한 탭은 고정을 풀어야 닫힌다(카드형 밀기 닫기 버튼 등).
+        if tab.isPinned {
+            store.offerNotice("고정한 탭은 고정을 풀어야 닫을 수 있어요")
+            return
+        }
         // 닫는 애니메이션 중에 일반/시크릿을 바꿔도 닫히는 탭 쪽 기준으로 판단한다.
         // 보고 있던 탭일 때만: 그래야 새 탭이 생긴다(다른 쪽 탭을 보는 중이면 빈 목록을 그대로 보여 준다).
         let wasLast = store.tabs(isPrivate: tab.isPrivate).count == 1 && showsPrivate == tab.isPrivate
@@ -818,15 +920,24 @@ private struct TabRow: View {
             }
             .buttonStyle(.plain)
 
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.tertiary)
+            if tab.isPinned {
+                // 고정한 탭은 닫기 대신 고정 표시(고정을 풀어야 닫힌다).
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.tiptoeAccent)
                     .frame(width: 40, height: 40)
-                    .contentShape(Rectangle())
+                    .accessibilityLabel("고정됨")
+            } else {
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.tertiary)
+                        .frame(width: 40, height: 40)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("탭 닫기")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("탭 닫기")
         }
         .padding(.leading, 14)
         .padding(.trailing, 4)
@@ -880,17 +991,27 @@ private struct TabCard: View {
             }
             .buttonStyle(.plain)
             .overlay(alignment: .topTrailing) {
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .heavy))
+                if tab.isPinned {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(.white)
                         .frame(width: 22, height: 22)
-                        .background(Color.black.opacity(0.45), in: Circle())
+                        .background(Color.tiptoeAccent, in: Circle())
                         .frame(width: 40, height: 40)
-                        .contentShape(Rectangle())
+                        .accessibilityLabel("고정됨")
+                } else {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .heavy))
+                            .foregroundStyle(.white)
+                            .frame(width: 22, height: 22)
+                            .background(Color.black.opacity(0.45), in: Circle())
+                            .frame(width: 40, height: 40)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("탭 닫기")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("탭 닫기")
             }
 
             HStack(spacing: 6) {

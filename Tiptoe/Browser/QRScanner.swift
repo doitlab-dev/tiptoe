@@ -68,3 +68,28 @@ private struct QRScannerView: UIViewControllerRepresentable {
         }
     }
 }
+
+extension QRScannerSheet {
+    /// 스캔한 글자 처리. 시트가 다 닫힌 뒤에 부른다(닫히는 중에 확인 창을 띄우면 안 뜬다).
+    @MainActor
+    static func handle(_ scanned: String, open: (URL) -> Void) async {
+        let text = scanned.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        // 주소 QR: 어디로 가는지 보여 주고 연다(QR 피싱, 12/10 보안 리포트 M21). 사용자 정보(google.com@evil.com)는 떼고 보여 준다.
+        if var parts = URLComponents(string: text), let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
+           let host = parts.host, !host.isEmpty {
+            parts.user = nil
+            parts.password = nil
+            guard let url = parts.url else { return }
+            let shown = url.absoluteString.count > 300 ? String(url.absoluteString.prefix(300)) + "…" : url.absoluteString
+            guard await Presenter.choose(title: url.displayHost ?? host, message: shown, buttons: ["열기"]) == 0 else { return }
+            open(url)
+            return
+        }
+        // 주소가 아닌 QR(와이파이 암호·OTP·연락처 등)은 검색엔진으로 보내지 않는다(M26). 내용 보기와 복사만.
+        let shown = text.count > 1000 ? String(text.prefix(1000)) + "…" : text
+        if await Presenter.choose(title: "QR 코드 내용", message: shown, buttons: ["복사"]) == 0 {
+            UIPasteboard.general.string = text
+        }
+    }
+}

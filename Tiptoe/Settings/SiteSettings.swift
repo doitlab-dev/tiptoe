@@ -12,6 +12,8 @@ final class SiteSettings {
     private(set) var cookieBannerHidingOff: Set<String>
     /// 흔적 지우기에서 지킬 사이트(쿠키·로그인 유지). 이것만 "켠" 호스트를 저장한다.
     private(set) var keptOnErase: Set<String>
+    /// 다크 모드를 켠 사이트(호스트). 기본은 꺼짐이라 "켠" 호스트를 저장한다(`PageDarkMode`).
+    private(set) var darkModeOn: Set<String>
     /// 시크릿 탭에서 바꾼 값: 설정 키 → 호스트 → 켜짐 여부. 메모리에만 두고 마지막 시크릿 탭을 닫으면 지운다.
     private var privateOverrides: [String: [String: Bool]] = [:]
 
@@ -21,6 +23,7 @@ final class SiteSettings {
         javaScriptOff = Set(defaults.stringArray(forKey: Keys.javaScriptOff) ?? [])
         cookieBannerHidingOff = Set(defaults.stringArray(forKey: Keys.cookieBannerHidingOff) ?? [])
         keptOnErase = Set((defaults.stringArray(forKey: Keys.keptOnErase) ?? []).map(Self.siteKey))
+        darkModeOn = Set(defaults.stringArray(forKey: Keys.darkModeOn) ?? [])
     }
 
     private enum Keys {
@@ -29,6 +32,7 @@ final class SiteSettings {
         static let cookieBannerHidingOff = "site.cookieBannerHidingOff"
         static let keptOnErase = "site.keptOnErase"
         static let pageZoom = "site.pageZoom"
+        static let darkModeOn = "site.darkModeOn"
     }
 
     /// 흔적 지우기에서 이 사이트 데이터를 지킬지. 대표 도메인(naver.com) 단위로 본다:
@@ -90,6 +94,19 @@ final class SiteSettings {
         update(&cookieBannerHidingOff, host, off: !on, key: Keys.cookieBannerHidingOff)
     }
 
+    /// 사이트별 다크 모드. 시크릿 탭에서 바꾼 값은 다른 설정처럼 메모리에만 둔다.
+    func isDarkModeOn(_ host: String, isPrivate: Bool = false) -> Bool {
+        let host = host.lowercased()
+        if isPrivate, let override = privateOverrides[Keys.darkModeOn]?[host] { return override }
+        return darkModeOn.contains(host)
+    }
+
+    func setDarkMode(_ on: Bool, for host: String, isPrivate: Bool = false) {
+        let host = host.lowercased()
+        if isPrivate { privateOverrides[Keys.darkModeOn, default: [:]][host] = on; return }
+        update(&darkModeOn, host, off: on, key: Keys.darkModeOn)
+    }
+
     // MARK: 사이트별 확대(텍스트 크기)
 
     /// 호스트 → 확대 배율(100%가 아닌 것만). 시크릿 탭에서 바꾼 값은 메모리에만.
@@ -116,6 +133,7 @@ final class SiteSettings {
         javaScriptOff = Set(defaults.stringArray(forKey: Keys.javaScriptOff) ?? [])
         cookieBannerHidingOff = Set(defaults.stringArray(forKey: Keys.cookieBannerHidingOff) ?? [])
         keptOnErase = Set((defaults.stringArray(forKey: Keys.keptOnErase) ?? []).map(Self.siteKey))
+        darkModeOn = Set(defaults.stringArray(forKey: Keys.darkModeOn) ?? [])
     }
 
     /// 마지막 시크릿 탭을 닫을 때.
@@ -132,7 +150,7 @@ final class SiteSettings {
 
     /// 예외가 하나라도 있는 사이트 수 (설정 화면 표시용).
     var customizedHostCount: Int {
-        protectionOff.union(javaScriptOff).union(cookieBannerHidingOff).count
+        protectionOff.union(javaScriptOff).union(cookieBannerHidingOff).union(darkModeOn).count
     }
 
     private func update(_ set: inout Set<String>, _ host: String, off: Bool, key: String) {

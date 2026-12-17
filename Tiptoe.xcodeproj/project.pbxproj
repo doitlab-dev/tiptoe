@@ -8,7 +8,59 @@
 
 /* Begin PBXFileReference section */
 		A1000000000000000000A001 /* Tiptoe.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Tiptoe.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A1000000000000000000A002 /* TiptoeWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = TiptoeWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		A1000000000000000000A003 /* TiptoeShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = TiptoeShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
+
+/* Begin PBXBuildFile section */
+		A1000000000000000000A102 /* TiptoeWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A1000000000000000000A002 /* TiptoeWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A1000000000000000000A103 /* TiptoeShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A1000000000000000000A003 /* TiptoeShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		A1000000000000000000A202 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A1000000000000000000E002 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A1000000000000000000E003;
+			remoteInfo = TiptoeWidgets;
+		};
+		A1000000000000000000A203 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A1000000000000000000E002 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A1000000000000000000E004;
+			remoteInfo = TiptoeShare;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		A1000000000000000000C004 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				A1000000000000000000A102 /* TiptoeWidgets.appex in Embed Foundation Extensions */,
+				A1000000000000000000A103 /* TiptoeShare.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		A1000000000000000000A302 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A1000000000000000000E003 /* TiptoeWidgets */;
+			targetProxy = A1000000000000000000A202 /* PBXContainerItemProxy */;
+		};
+		A1000000000000000000A303 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A1000000000000000000E004 /* TiptoeShare */;
+			targetProxy = A1000000000000000000A203 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		A1000000000000000000B001 /* Tiptoe */ = {
@@ -16,10 +68,44 @@
 			path = Tiptoe;
 			sourceTree = "<group>";
 		};
+		A1000000000000000000B002 /* Shared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		A1000000000000000000B005 /* SharedIntents */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = SharedIntents;
+			sourceTree = "<group>";
+		};
+		A1000000000000000000B003 /* TiptoeWidgets */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = TiptoeWidgets;
+			sourceTree = "<group>";
+		};
+		A1000000000000000000B004 /* TiptoeShare */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = TiptoeShare;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		A1000000000000000000C001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A1000000000000000005C001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A1000000000000000006C001 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -33,6 +119,10 @@
 			isa = PBXGroup;
 			children = (
 				A1000000000000000000B001 /* Tiptoe */,
+				A1000000000000000000B002 /* Shared */,
+				A1000000000000000000B005 /* SharedIntents */,
+				A1000000000000000000B003 /* TiptoeWidgets */,
+				A1000000000000000000B004 /* TiptoeShare */,
 				A1000000000000000000D002 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -41,6 +131,8 @@
 			isa = PBXGroup;
 			children = (
 				A1000000000000000000A001 /* Tiptoe.app */,
+				A1000000000000000000A002 /* TiptoeWidgets.appex */,
+				A1000000000000000000A003 /* TiptoeShare.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -55,13 +147,18 @@
 				A1000000000000000000C002 /* Sources */,
 				A1000000000000000000C001 /* Frameworks */,
 				A1000000000000000000C003 /* Resources */,
+				A1000000000000000000C004 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				A1000000000000000000A302 /* PBXTargetDependency */,
+				A1000000000000000000A303 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				A1000000000000000000B001 /* Tiptoe */,
+				A1000000000000000000B002 /* Shared */,
+				A1000000000000000000B005 /* SharedIntents */,
 			);
 			name = Tiptoe;
 			packageProductDependencies = (
@@ -69,6 +166,52 @@
 			productName = Tiptoe;
 			productReference = A1000000000000000000A001 /* Tiptoe.app */;
 			productType = "com.apple.product-type.application";
+		};
+		A1000000000000000000E003 /* TiptoeWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A1000000000000000005F002 /* Build configuration list for PBXNativeTarget "TiptoeWidgets" */;
+			buildPhases = (
+				A1000000000000000005C002 /* Sources */,
+				A1000000000000000005C001 /* Frameworks */,
+				A1000000000000000005C003 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A1000000000000000000B005 /* SharedIntents */,
+				A1000000000000000000B003 /* TiptoeWidgets */,
+			);
+			name = TiptoeWidgets;
+			packageProductDependencies = (
+			);
+			productName = TiptoeWidgets;
+			productReference = A1000000000000000000A002 /* TiptoeWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		A1000000000000000000E004 /* TiptoeShare */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A1000000000000000006F002 /* Build configuration list for PBXNativeTarget "TiptoeShare" */;
+			buildPhases = (
+				A1000000000000000006C002 /* Sources */,
+				A1000000000000000006C001 /* Frameworks */,
+				A1000000000000000006C003 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A1000000000000000000B002 /* Shared */,
+				A1000000000000000000B004 /* TiptoeShare */,
+			);
+			name = TiptoeShare;
+			packageProductDependencies = (
+			);
+			productName = TiptoeShare;
+			productReference = A1000000000000000000A003 /* TiptoeShare.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -81,6 +224,12 @@
 				LastUpgradeCheck = 2720;
 				TargetAttributes = {
 					A1000000000000000000E001 = {
+						CreatedOnToolsVersion = 27.2;
+					};
+					A1000000000000000000E003 = {
+						CreatedOnToolsVersion = 27.2;
+					};
+					A1000000000000000000E004 = {
 						CreatedOnToolsVersion = 27.2;
 					};
 				};
@@ -101,6 +250,8 @@
 			projectRoot = "";
 			targets = (
 				A1000000000000000000E001 /* Tiptoe */,
+				A1000000000000000000E003 /* TiptoeWidgets */,
+				A1000000000000000000E004 /* TiptoeShare */,
 			);
 		};
 /* End PBXProject section */
@@ -113,10 +264,38 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A1000000000000000005C003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A1000000000000000006C003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		A1000000000000000000C002 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A1000000000000000005C002 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A1000000000000000006C002 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -185,7 +364,7 @@
 				CODE_SIGN_ENTITLEMENTS = "Config/Tiptoe-DefaultBrowser.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = "";
-				CURRENT_PROJECT_VERSION = 57;
+				CURRENT_PROJECT_VERSION = 61;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Config/Tiptoe-Info.plist";
@@ -207,7 +386,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.6;
+				MARKETING_VERSION = 1.0.7;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.doitlab.tiptoe;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -224,7 +403,7 @@
 				CODE_SIGN_ENTITLEMENTS = "Config/Tiptoe-DefaultBrowser.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = "";
-				CURRENT_PROJECT_VERSION = 57;
+				CURRENT_PROJECT_VERSION = 61;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Config/Tiptoe-Info.plist";
@@ -246,9 +425,113 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.6;
+				MARKETING_VERSION = 1.0.7;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.doitlab.tiptoe;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		A1000000000000000005F201 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 61;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/TiptoeWidgets-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "Tiptoe";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.7;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.doitlab.tiptoe.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A1000000000000000005F202 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 61;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/TiptoeWidgets-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "Tiptoe";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.7;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.doitlab.tiptoe.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		A1000000000000000006F201 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 61;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/TiptoeShare-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "깨끗한 링크로";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.7;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.doitlab.tiptoe.share;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A1000000000000000006F202 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 61;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/TiptoeShare-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "깨끗한 링크로";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.7;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.doitlab.tiptoe.share;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -272,6 +555,24 @@
 			buildConfigurations = (
 				A1000000000000000000F201 /* Debug */,
 				A1000000000000000000F202 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A1000000000000000005F002 /* Build configuration list for PBXNativeTarget "TiptoeWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A1000000000000000005F201 /* Debug */,
+				A1000000000000000005F202 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A1000000000000000006F002 /* Build configuration list for PBXNativeTarget "TiptoeShare" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A1000000000000000006F201 /* Debug */,
+				A1000000000000000006F202 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

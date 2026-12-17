@@ -67,14 +67,53 @@ enum TrackingParameters {
         return components.url
     }
 
-    /// 밖으로 내보낼 주소(공유·복사·주소 편집). 페이지가 이동한 뒤 스크립트로 추적 파라미터를 다시 붙이는 사이트가 있어
-    /// (유튜브 si, 쿠팡 등) 이동할 때만 지워서는 공유 링크에 남는다. 설정이 꺼져 있으면 그대로.
-    static func shareable(_ url: URL) -> URL {
-        guard SettingsKey.bool(SettingsKey.stripTrackingParameters) else { return url }
-        // 이동할 때처럼 추적용 중간 주소·AMP 주소도 원래 주소로 바꾼 뒤 지운다.
+    /// 추적용 중간 주소·AMP 주소를 원래 주소로 바꾸고 추적 파라미터를 지운다(설정과 상관없이).
+    /// 공유 확장("깨끗한 링크로")과 앱의 공유·복사가 함께 쓴다.
+    static func fullyCleaned(_ url: URL) -> URL {
         var result = url
-        if let inner = LinkUnwrapper.unwrap(result) { result = inner }
+        // 중간 주소 안에 또 중간 주소가 든 경우(구글 → 페이스북 등)도 끝까지 푼다(12/17 리뷰). 되풀이 방지로 5번까지.
+        for _ in 0..<5 { guard let inner = LinkUnwrapper.unwrap(result) else { break }; result = inner }
         if let original = LinkUnwrapper.deAMP(result) { result = original }
         return clean(result) ?? result
+    }
+
+    /// 발자국 미리보기: 링크에 붙은 추적 항목 이름(열기 전에 기기 안에서만 본다).
+    /// 중간 주소("거쳐 가는 주소 example.com")·AMP 주소·지울 파라미터 이름 순. 없으면 빈 배열.
+    static func footprint(of url: URL) -> [String] {
+        var names: [String] = []
+        var inner = url
+        for _ in 0..<5 {
+            guard let unwrapped = LinkUnwrapper.unwrap(inner) else { break }
+            names.append("거쳐 가는 주소(\(inner.host() ?? "?"))")
+            inner = unwrapped
+        }
+        if let original = LinkUnwrapper.deAMP(inner) { names.append("AMP 주소"); inner = original }
+        guard let cleaned = clean(inner) else { return names }
+        func items(_ url: URL) -> [String] {
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQueryItems?.map(\.name) ?? []
+            let fragment = url.fragment(percentEncoded: true).map { f in
+                f.contains("=") ? f.split(separator: "&").map { String($0.split(separator: "=", maxSplits: 1).first ?? "") } : []
+            } ?? []
+            return query + fragment
+        }
+        var remaining = items(cleaned)
+        for name in items(inner) {
+            if let index = remaining.firstIndex(of: name) { remaining.remove(at: index) } else { names.append(name) }
+        }
+        return names
+    }
+
+    /// 지운 추적 항목 수(쿼리·# 뒤 값). 중간 주소를 푼 경우는 1개로 센다.
+    static func removedCount(from original: URL, to cleaned: URL) -> Int {
+        func count(_ url: URL) -> Int {
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQueryItems?.count ?? 0
+            let fragment = url.fragment(percentEncoded: true).map { $0.contains("=") ? $0.split(separator: "&").count : 0 } ?? 0
+            return query + fragment
+        }
+        var inner = original
+        var unwrapped = 0
+        for _ in 0..<5 { guard let u = LinkUnwrapper.unwrap(inner) else { break }; inner = u; unwrapped = 1 }
+        if let a = LinkUnwrapper.deAMP(inner) { inner = a; unwrapped += 1 }
+        return unwrapped + max(0, count(inner) - count(cleaned))
     }
 }

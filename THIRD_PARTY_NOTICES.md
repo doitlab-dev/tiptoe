@@ -23,6 +23,13 @@ EasyList and EasyPrivacy are dual-licensed under GPLv3 and CC BY-SA 3.0; Tiptoe 
 - CC BY 3.0: https://creativecommons.org/licenses/by/3.0/
 - CC BY 4.0: https://creativecommons.org/licenses/by/4.0/
 
+## 코드 / Code — `Tiptoe/Browser/Reader/Readability.js`
+
+읽기 모드의 본문 뽑기에 Mozilla Readability.js를 수정 없이 포함합니다.
+Reader mode bundles Mozilla Readability.js unmodified.
+
+- Readability.js — Copyright (c) 2010 Arc90 Inc, Mozilla (https://github.com/mozilla/readability), Apache License 2.0 (`Tiptoe/Legal/Apache-2.0.txt`)
+
 ## 글꼴 / Font — `Brand/`
 
 워드마크는 Baloo 2 (ExtraBold)를 윤곽선으로 바꾼 것입니다. 글꼴 파일은 포함하지 않습니다.

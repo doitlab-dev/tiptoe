@@ -78,6 +78,9 @@ struct TabSidebar: View {
             HStack(spacing: 8) {
                 Circle().fill(group.color.color).frame(width: 8, height: 8)
                 Text(group.name).font(.caption.weight(.semibold))
+                if group.isolatesData {
+                    Image(systemName: "person.badge.key").font(.caption2).foregroundStyle(.secondary)
+                }
                 Text("\(count)").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Image(systemName: group.isCollapsed ? "chevron.right" : "chevron.down")
@@ -110,7 +113,7 @@ struct TabSidebar: View {
             }
             .buttonStyle(.plain)
             Button {
-                store.closeWithUndo([tab])
+                store.closeByUser(tab)
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .bold))
@@ -128,7 +131,7 @@ struct TabSidebar: View {
         .background(isSelected ? Color(.systemBackground) : .clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .shadow(color: isSelected ? .black.opacity(0.06) : .clear, radius: 2, y: 1)
         .contextMenu {
-            Button("탭 닫기", systemImage: "xmark", role: .destructive) { store.closeWithUndo([tab]) }
+            Button("탭 닫기", systemImage: "xmark", role: .destructive) { store.closeByUser(tab) }
         }
     }
 
